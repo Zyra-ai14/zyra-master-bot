@@ -32,9 +32,7 @@ const pool = new Pool({
 });
 const DEFAULT_BUSINESS_SLUG = "demo";
 
-const BOOKING_API_URL =
-  "https://function-bun-production-7b13.up.railway.app/api/book";
-
+const BOOKING_API_URL = process.env.BOOKING_API_URL || "";
 // Temporary in-memory pending bookings
 // Keyed by business slug + user IP
 const pendingBookings = new Map();
@@ -1098,18 +1096,20 @@ rescheduleBookingId,
         });
       }
 
-      try {
-        await fetch(BOOKING_API_URL, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            ...booking,
-            time: normalizedTime,
-          }),
-        });
-      } catch (apiError) {
-        console.error("Error calling Booking API:", apiError);
-      }
+    if (BOOKING_API_URL) {
+  try {
+    await fetch(BOOKING_API_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        ...booking,
+        time: normalizedTime,
+      }),
+    });
+  } catch (apiError) {
+    console.error("Error calling Booking API:", apiError);
+  }
+}
 
       const providerName = assignedProvider ? assignedProvider.name : null;
       const humanTime = formatTimeForHumans(normalizedTime);
