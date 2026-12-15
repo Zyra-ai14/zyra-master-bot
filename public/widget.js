@@ -7,20 +7,11 @@
     return;
   }
 
-  // 🔹 NEW: local storage key for this business
-  const PHONE_STORAGE_KEY = `zyra_phone_${businessSlug}`;
-const SESSION_STORAGE_KEY = `zyra_session_${businessSlug}`;
+  const chatUrl = new URL("/chat", scriptTag.src);
+  const sessionId = crypto.randomUUID();
+  let confirmationToken;
+  let sending = false;
 
-let sessionId = localStorage.getItem(SESSION_STORAGE_KEY);
-
-if (!sessionId) {
-  sessionId =
-    typeof crypto !== "undefined" && crypto.randomUUID
-      ? crypto.randomUUID()
-      : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-
-  localStorage.setItem(SESSION_STORAGE_KEY, sessionId);
-}
   // Create widget container
   const container = document.createElement("div");
   container.style.position = "fixed";
@@ -105,27 +96,16 @@ if (!sessionId) {
   }
 
   async function sendMessage() {
-    let text = input.value.trim();
-    if (!text) return;
-
+    const text = input.value.trim();
+    if (!text || sending) return;
+    sending = true;
+    button.disabled = true;
     addMessage(text, true);
     input.value = "";
 
-    // Save phone if user typed it
-    const phoneMatch = text.match(/\b0\d{10,14}\b/);
-    if (phoneMatch) {
-      localStorage.setItem(PHONE_STORAGE_KEY, phoneMatch[0]);
-    }
-
-    // Always attach stored phone if it exists and is not already in the message
-    const storedPhone = localStorage.getItem(PHONE_STORAGE_KEY);
-    if (storedPhone && !text.includes(storedPhone)) {
-      text = `${text} ${storedPhone}`;
-    }
-
     try {
       const response = await fetch(
-        "https://zyra-master-bot-production.up.railway.app/chat",
+        chatUrl,
         {
           method: "POST",
           headers: {
@@ -134,15 +114,20 @@ if (!sessionId) {
           body: JSON.stringify({
             businessSlug,
             sessionId,
+            confirmationToken,
             message: text,
           }),
         }
       );
 
       const data = await response.json();
+      if (response.ok) confirmationToken = data.confirmationToken;
       addMessage(data.reply, false);
     } catch (error) {
       addMessage("Something went wrong. Please try again.", false);
+    } finally {
+      sending = false;
+      button.disabled = false;
     }
   }
 

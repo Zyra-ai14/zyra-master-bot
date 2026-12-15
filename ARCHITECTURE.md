@@ -1,5 +1,7 @@
 # Zyra Master Bot — System Architecture
 
+For the booking implementation on the staging audit checkout, see [Booking engine audit](BOOKING_AUDIT.md). The booking descriptions below reflect the pre-audit system.
+
 Last updated: August 2026
 
 This document is the technical source of truth for the current Zyra system.

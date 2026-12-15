@@ -87,7 +87,10 @@
   const input = document.getElementById("input");
   const send = document.getElementById("send");
 
-  const BUSINESS_SLUG = "zyra-test-salon"; // Change later for other businesses
+  const BUSINESS_SLUG = new URLSearchParams(location.search).get("businessSlug") || "demo";
+  const sessionId = crypto.randomUUID();
+  let confirmationToken;
+  let sending = false;
 
   function addMessage(text, sender) {
     const div = document.createElement("div");
@@ -99,26 +102,35 @@
 
   async function sendMessage() {
     const text = input.value.trim();
-    if (!text) return;
+    if (!text || sending) return;
+    sending = true;
+    send.disabled = true;
 
     addMessage(text, "user");
     input.value = "";
 
     try {
-const response = await fetch("/chat", {        method: "POST",
+      const response = await fetch("/chat", {
+        method: "POST",
         headers: {
           "Content-Type": "application/json"
         },
         body: JSON.stringify({
           businessSlug: BUSINESS_SLUG,
+          sessionId,
+          confirmationToken,
           message: text
         })
       });
 
       const data = await response.json();
+      if (response.ok) confirmationToken = data.confirmationToken;
       addMessage(data.reply, "bot");
     } catch (error) {
       addMessage("Something went wrong.", "bot");
+    } finally {
+      sending = false;
+      send.disabled = false;
     }
   }
 

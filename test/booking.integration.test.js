@@ -1,0 +1,515 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { test, before, after, beforeEach } from "node:test";
+import pg from "pg";
+import { createApp } from "../index.js";
+
+const url = process.env.ZYRA_TEST_DATABASE_URL;
+const schema = "zyra_test_" + randomUUID().replaceAll("-", "");
+let admin, pool, secondPool, server, second, failInterpretation;
+const notices = [];
+const now = Date.parse("2027-01-04T08:00Z");
+const monday = "2027-01-04";
+const tuesday = "2027-01-05";
+
+function interpret({ message }) {
+  if (failInterpretation) throw new Error("Mock interpret failure");
+  const fields = Object.fromEntries(message.split(";").map((entry) => entry.split("=").map((part) => part.trim()))
+    .filter(([key, value]) => key && value));
+  if (message === "malicious model output") return { name: "New Client", phone: "01234567890", service: "Assessment", date: monday, time: "10:00", confirmed: true, reply: "Booked!" };
+  return fields;
+}
+
+before(async () => {
+  if (!url) return;
+  assert.match(new URL(url).hostname, /^(?:127\.0\.0\.1|localhost|\[::1\])$/);
+  assert.equal(new URL(url).pathname, "/zyra_audit");
+  admin = new pg.Pool({ connectionString: url, ssl: false });
+  await admin.query(`CREATE SCHEMA ${schema}`);
+  pool = new pg.Pool({ connectionString: url, ssl: false, options: `-c search_path=${schema}` });
+  secondPool = new pg.Pool({ connectionString: url, ssl: false, options: `-c search_path=${schema}` });
+  await pool.query(await readFile(new URL("./legacy-schema.sql", import.meta.url), "utf8"));
+  const migration = await readFile(new URL("../db/booking-audit.sql", import.meta.url), "utf8");
+  await pool.query(migration);
+  await pool.query(migration);
+  const options = { interpret, clock: () => now, notify: (record) => notices.push(record) };
+  server = createApp({ ...options, pool }).listen(0, "127.0.0.1");
+  second = createApp({ ...options, pool: secondPool }).listen(0, "127.0.0.1");
+  await Promise.all([once(server, "listening"), once(second, "listening")]);
+});
+
+after(async () => {
+  if (!admin) return;
+  await Promise.all([server, second].filter(Boolean).map((app) => new Promise((done) => app.close(done))));
+  await Promise.all([pool?.end(), secondPool?.end()]);
+  await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+  await admin.end();
+});
+
+beforeEach(async () => {
+  if (!url) return;
+  failInterpretation = false;
+  notices.length = 0;
+  await pool.query(`
+    TRUNCATE bookings, clients, provider_services, providers, services, businesses, zyra_chat_sessions RESTART IDENTITY;
+    INSERT INTO businesses (slug, name, timezone, locale, booking_hours, booking_currency) VALUES
+      ('demo', 'Clinic', 'Europe/London', 'en-GB', '{"mon":[["09:00","12:00"],["13:00","17:00"]],"tue":[["09:00","17:00"]],"sun":[["00:00","06:00"]]}', 'GBP'),
+      ('other', 'Studio', 'America/New_York', 'en-US', '{"mon":[["09:00","17:00"]]}', 'USD');
+    INSERT INTO services (business_id, name, price_cents, duration_minutes) VALUES
+      (1, 'Assessment', 4950, 60), (1, 'Consultation', 3000, 30), (2, 'Assessment', 5900, 45);
+    INSERT INTO providers (business_id, name) VALUES (1, 'Alex'), (1, 'Robin'), (2, 'Alex');
+    INSERT INTO provider_services VALUES (1, 1), (1, 2), (2, 1), (3, 3), (2, 3);
+  `);
+});
+
+function session(slug = "demo", id = randomUUID(), app = server) {
+  let token;
+  return {
+    id,
+    async say(message, confirmWith = token) {
+      const response = await fetch(`http://127.0.0.1:${app.address().port}/chat`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message, businessSlug: slug, sessionId: id, confirmationToken: confirmWith }),
+      });
+      const data = await response.json();
+      if (response.ok) token = data.confirmationToken;
+      return { ...data, status: response.status };
+    },
+  };
+}
+
+function request({ name = "Jamie Lee", phone = "07700900111", provider = "Alex", date = monday, time = "10:00", service = "Assessment" } = {}) {
+  return `book; service=${service}; provider=${provider}; date=${date}; time=${time}; name=${name}; phone=${phone}`;
+}
+
+async function records(table = "bookings") {
+  return (await pool.query(`SELECT * FROM ${table} ORDER BY id`)).rows;
+}
+
+function reference(result) {
+  const match = result.reply.match(/reference is ([\da-f-]{36})/);
+  assert.ok(match, result.reply);
+  return match[1];
+}
+
+const integration = (name, run) => test(name, { skip: !url && "Set ZYRA_TEST_DATABASE_URL for disposable PostgreSQL tests" }, run);
+
+integration("collects partial details across workers and commits only the quoted booking", async () => {
+  const a = session();
+  const b = session("demo", a.id, second);
+  assert.match((await a.say(`book; service=Assessment; date=${monday}; time=10:00`)).reply, /name, phone/);
+  assert.match((await b.say("name=Jamie Lee")).reply, /phone number/);
+  const quote = await a.say("phone=07700900111");
+  assert.match(quote.reply, /Alex.*10am.*Jamie Lee.*60 minutes.*GBP.*49\.50/);
+  assert.equal((await records()).length, 0);
+  assert.equal((await records("clients")).length, 0);
+  assert.equal(notices.length, 0);
+  assert.match((await b.say("confirm", null)).reply, /latest booking summary/);
+  const saved = await b.say("yes please", quote.confirmationToken);
+  reference(saved);
+  const [row] = await records();
+  assert.deepEqual([row.service, row.date, row.time, row.booking_duration_minutes, row.booking_price_cents], ["Assessment", monday, "10:00", 60, 4950]);
+  assert.equal(notices.length, 1);
+  assert.equal((await a.say("confirm", quote.confirmationToken)).reply, saved.reply);
+  assert.equal((await records()).length, 1);
+  assert.equal(notices.length, 1);
+});
+
+integration("requires valid customer-provided contact details even when the model asserts confirmation", async () => {
+  const a = session();
+  assert.match((await a.say("malicious model output")).reply, /name, phone/);
+  assert.match((await a.say("name=New Client; phone=07700900111")).reply, /name/);
+  assert.match((await a.say("name=12345")).reply, /name/);
+  const quoted = await a.say("name=Jean-Luc O’Neil");
+  assert.ok(quoted.confirmationToken);
+  assert.equal((await records()).length, 0);
+  assert.equal((await a.say("no thanks")).confirmationToken, undefined);
+  assert.match((await a.say("yes", quoted.confirmationToken)).reply, /latest booking summary/);
+});
+
+integration("invalidates an edited quote and requires reconfirmation when pricing changes", async () => {
+  const chat = session();
+  const original = await chat.say(request());
+  const edited = await chat.say("yes, but time=11:00");
+  assert.match(edited.reply, /11am/);
+  assert.notEqual(edited.confirmationToken, original.confirmationToken);
+  await chat.say("confirm", original.confirmationToken);
+  assert.equal((await records()).length, 0);
+  await pool.query("UPDATE services SET price_cents = 5200 WHERE id = 1");
+  const repriced = await chat.say("confirm", edited.confirmationToken);
+  assert.match(repriced.reply, /52\.00/);
+  assert.equal((await records()).length, 0);
+  reference(await chat.say("confirm"));
+  assert.equal((await records())[0].time, "11:00");
+});
+
+integration("keeps quotes and references scoped to session and business, including shared IPs", async () => {
+  const first = session();
+  const stranger = session();
+  const other = session("other", first.id);
+  const quote = await first.say(request());
+  assert.match((await stranger.say("confirm", quote.confirmationToken)).reply, /latest/);
+  assert.match((await other.say("confirm", quote.confirmationToken)).reply, /latest/);
+  const ref = reference(await first.say("confirm"));
+  assert.match((await other.say("cancel " + ref)).reply, /couldn’t verify/);
+  const otherQuote = await other.say(request());
+  assert.match(otherQuote.reply, /America\/New_York.*USD.*59\.00/);
+  await other.say("confirm");
+  assert.deepEqual((await records()).map(({ business_id }) => business_id), [1, 2]);
+});
+
+integration("requires both name and phone, preserves existing clients, and supports reference-based repeat", async () => {
+  await pool.query("INSERT INTO clients (business_id, name, phone) VALUES (1, 'Original Person', '07700 900111'), (2, 'Jamie Lee', '07700900111')");
+  const a = session();
+  await a.say(request());
+  const ref = reference(await a.say("confirm"));
+  assert.deepEqual((await records("clients")).map(({ name }) => name), ["Original Person", "Jamie Lee", "Jamie Lee"]);
+  assert.equal((await records())[0].client_id, 3);
+  const b = session();
+  assert.match((await b.say("same again; time=14:30")).reply, /reference/);
+  const repeated = await b.say(`${ref}; date=${tuesday}; time=14:30`);
+  assert.match(repeated.reply, /Jamie Lee.*GBP/);
+  reference(await b.say("confirm"));
+  assert.deepEqual((await records()).map(({ client_id }) => client_id), [3, 3]);
+  assert.equal((await records("clients")).length, 3);
+});
+
+integration("rejects inactive or incompatible providers, closed hours, breaks, invalid dates and past slots", async () => {
+  assert.match((await session().say(request({ provider: "Robin", service: "Consultation" }))).reply, /doesn't offer.*Alex/);
+  for (const [date, time] of [[monday, "11:30"], [monday, "12:00"], [monday, "16:30"], [monday, "07:00"], ["2027-01-06", "10:00"], ["2027-03-28", "01:30"], ["2027-10-31", "01:30"]]) {
+    assert.match((await session().say(request({ date, time }))).reply, /unavailable|no suitable/, `${date} ${time}`);
+  }
+  assert.match((await session().say(request({ date: "2027-02-30" }))).reply, /date/);
+  await pool.query("UPDATE providers SET is_active = false WHERE id = 1");
+  assert.match((await session().say(request())).reply, /Robin/);
+  assert.equal((await records()).length, 0);
+});
+
+integration("blocks overlapping null-status legacy bookings, permits adjacency, and picks an eligible free provider", async () => {
+  await pool.query(`INSERT INTO clients (id, business_id, name, phone) VALUES (99, 1, 'Legacy User', '07700900222');
+    INSERT INTO bookings (business_id, client_id, provider_id, service, date, time) VALUES (1, 99, 1, 'Assessment', '${monday}', '09:30:00');`);
+  assert.match((await session().say(request({ time: "10:15" }))).reply, /unavailable/);
+  assert.match((await session().say(request({ time: "10:30" }))).reply, /Reply “confirm”/);
+  const any = session();
+  assert.match((await any.say(request({ provider: "any", time: "10:15" }))).reply, /with Robin/);
+  reference(await any.say("confirm"));
+  const duplicate = session();
+  assert.match((await duplicate.say(request({ time: "10:30" }))).reply, /unavailable/);
+});
+
+integration("checks true next availability against openings, duration and booked intervals", async () => {
+  const a = session();
+  await a.say(request({ time: "09:00" }));
+  await a.say("confirm");
+  const quote = await session().say("next available; name=Taylor Reed; phone=07700900888; service=Assessment; provider=Alex");
+  assert.match(quote.reply, /10am/);
+  assert.equal((await records()).length, 1);
+});
+
+integration("serializes concurrent overlapping confirmations on different app pools", async () => {
+  const a = session();
+  const b = session("demo", randomUUID(), second);
+  assert.ok((await a.say(request())).confirmationToken);
+  assert.ok((await b.say(request({ name: "Another Customer", phone: "07700900122", time: "10:30" }))).confirmationToken);
+  const results = await Promise.all([a.say("confirm"), b.say("confirm")]);
+  assert.equal(results.filter(({ reply }) => /reference is/.test(reply)).length, 1);
+  assert.equal(results.filter(({ reply }) => /unavailable/.test(reply)).length, 1);
+  assert.equal((await records()).length, 1);
+  assert.equal((await records("clients")).length, 1);
+});
+
+integration("allows concurrent independent providers and prevents concurrent duplicate customer appointments", async () => {
+  const a = session();
+  const b = session("demo", randomUUID(), second);
+  await a.say(request());
+  await b.say(request({ provider: "Robin", name: "Another Customer", phone: "07700900122" }));
+  for (const result of await Promise.all([a.say("confirm"), b.say("confirm")])) reference(result);
+  const c = session();
+  const d = session("demo", randomUUID(), second);
+  await c.say(request({ date: tuesday }));
+  await d.say(request({ date: tuesday, provider: "Robin" }));
+  const results = await Promise.all([c.say("confirm"), d.say("confirm")]);
+  assert.equal(results.filter(({ reply }) => /reference is/.test(reply)).length, 1);
+  assert.equal((await records()).length, 3);
+});
+
+integration("reschedules the original appointment across turns, handles self-overlap and rejects an outdated cancellation", async () => {
+  const a = session();
+  await a.say(request());
+  const ref = reference(await a.say("confirm"));
+  const before = (await records())[0];
+  const b = session();
+  const stale = await b.say("cancel " + ref);
+  assert.ok(stale.confirmationToken, stale.reply);
+  const c = session();
+  assert.match((await c.say(`move my appointment to date=${tuesday}`)).reply, /reference/);
+  assert.match((await c.say(`${ref}; date=${tuesday}`)).reply, /appointment time/);
+  const edited = await c.say("time=11:00");
+  assert.match(edited.reply, /Move your appointment.*10am.*11am/);
+  assert.equal((await records())[0].date, monday);
+  assert.equal(reference(await c.say("confirm")), ref);
+  const [moved] = await records();
+  assert.deepEqual([moved.id, moved.date, moved.time, moved.client_id], [before.id, tuesday, "11:00", before.client_id]);
+  assert.match((await b.say("confirm")).reply, /original appointment has changed/);
+  const overlap = await c.say("reschedule; time=11:30");
+  assert.ok(overlap.confirmationToken, overlap.reply);
+  assert.match((await c.say("confirm")).reply, /rescheduled/);
+  assert.equal((await records()).length, 1);
+});
+
+integration("cancels only after confirmation; decline keeps the slot and cancellation releases it", async () => {
+  const chat = session();
+  await chat.say(request());
+  const ref = reference(await chat.say("confirm"));
+  const cancel = await chat.say("cancel " + ref);
+  assert.equal((await records())[0].status, "booked");
+  await chat.say("no");
+  await chat.say("confirm", cancel.confirmationToken);
+  assert.equal((await records())[0].status, "booked");
+  const c = session();
+  await c.say("cancel " + ref);
+  assert.match((await c.say("confirm")).reply, /has been cancelled/);
+  assert.equal((await records())[0].status, "cancelled");
+  assert.match((await session().say("cancel " + ref)).reply, /couldn’t verify/);
+  assert.ok((await session().say(request())).confirmationToken);
+});
+
+integration("rolls back unsuccessful saves and reschedules without success or notifications", async () => {
+  const a = session();
+  await a.say(request());
+  await pool.query(`CREATE OR REPLACE FUNCTION reject_booking() RETURNS trigger LANGUAGE plpgsql AS
+    $$ BEGIN RAISE EXCEPTION 'test write failure'; END $$;
+    CREATE TRIGGER reject_booking BEFORE INSERT OR UPDATE ON bookings FOR EACH ROW EXECUTE FUNCTION reject_booking();`);
+  try {
+    assert.equal((await a.say("confirm")).status, 500);
+    assert.equal((await records()).length, 0);
+    assert.equal((await records("clients")).length, 0);
+    assert.equal(notices.length, 0);
+  } finally {
+    await pool.query("DROP TRIGGER reject_booking ON bookings");
+  }
+  const ref = reference(await a.say("confirm"));
+  const b = session();
+  assert.ok((await b.say(`reschedule ${ref}; time=11:00`)).confirmationToken);
+  const c = session();
+  await c.say(request({ time: "11:00", name: "Another Customer", phone: "07700900122" }));
+  reference(await c.say("confirm"));
+  assert.match((await b.say("confirm")).reply, /unavailable/);
+  assert.equal((await records())[0].time, "10:00");
+});
+
+integration("expires drafts and tolerates mocked model outages without modifying bookings", async () => {
+  const a = session();
+  const quote = await a.say(request());
+  await pool.query("UPDATE zyra_chat_sessions SET expires_at = now() - interval '1 minute'");
+  assert.match((await a.say("confirm", quote.confirmationToken)).reply, /latest/);
+  assert.equal((await records()).length, 0);
+  failInterpretation = true;
+  assert.equal((await a.say(request())).status, 503);
+  failInterpretation = false;
+  assert.ok((await a.say(request())).confirmationToken);
+});
+
+integration("invalidates an older quote even when the model fails to read the edit", async () => {
+  const a = session();
+  const original = await a.say(request());
+  failInterpretation = true;
+  assert.equal((await a.say("time=11:00")).status, 503);
+  assert.match((await a.say("confirm", original.confirmationToken)).reply, /latest/);
+  assert.equal((await records()).length, 0);
+  failInterpretation = false;
+  const fresh = await a.say("time=11:00");
+  assert.match(fresh.reply, /11am/);
+});
+
+integration("retains a reschedule destination provided before the reference", async () => {
+  const a = session();
+  await a.say(request());
+  const ref = reference(await a.say("confirm"));
+  const b = session();
+  assert.match((await b.say(`reschedule; date=${tuesday}; time=14:00`)).reply, /reference/);
+  assert.match((await b.say(ref)).reply, /Tuesday.*2pm/);
+  await b.say("confirm");
+  assert.equal((await records())[0].date, tuesday);
+});
+
+integration("fails closed without opening hours and honors persisted duration after a catalog edit", async () => {
+  const a = session();
+  await a.say(request());
+  await a.say("confirm");
+  await pool.query("UPDATE services SET duration_minutes = 15 WHERE id = 1");
+  assert.match((await session().say(request({ time: "10:30", name: "Taylor Reed", phone: "07700900888" }))).reply, /unavailable/);
+  const b = session();
+  await b.say(request({ time: "11:00" }));
+  await pool.query("UPDATE businesses SET booking_hours = NULL WHERE id = 1");
+  assert.match((await b.say("confirm")).reply, /no suitable/);
+  assert.equal((await records()).length, 1);
+});
+
+integration("accepts only one of two simultaneous cancellation and reschedule confirmations", async () => {
+  const a = session();
+  await a.say(request());
+  const ref = reference(await a.say("confirm"));
+  const b = session();
+  const c = session("demo", randomUUID(), second);
+  assert.ok((await b.say("cancel " + ref)).confirmationToken);
+  assert.ok((await c.say(`reschedule ${ref}; date=${tuesday}; time=14:00`)).confirmationToken);
+  const replies = await Promise.all([b.say("confirm"), c.say("confirm")]);
+  assert.equal(replies.filter(({ reply }) => /has been cancelled|is rescheduled/.test(reply)).length, 1);
+  assert.equal(replies.filter(({ reply }) => /appointment has changed/.test(reply)).length, 1);
+  assert.equal((await records()).length, 1);
+});
+
+integration("keeps the original booking on failed reschedule and cancellation writes and allows a safe retry", async () => {
+  const a = session();
+  await a.say(request());
+  const ref = reference(await a.say("confirm"));
+  const b = session();
+  await b.say(`reschedule ${ref}; provider=Robin; time=10:30`);
+  const c = session();
+  await c.say("cancel " + ref);
+  await pool.query(`CREATE OR REPLACE FUNCTION reject_change() RETURNS trigger LANGUAGE plpgsql AS
+    $$ BEGIN RAISE EXCEPTION 'test update failure'; END $$;
+    CREATE TRIGGER reject_change BEFORE UPDATE ON bookings FOR EACH ROW EXECUTE FUNCTION reject_change();`);
+  try {
+    assert.equal((await b.say("confirm")).status, 500);
+    assert.equal((await c.say("confirm")).status, 500);
+    const [unchanged] = await records();
+    assert.deepEqual([unchanged.status, unchanged.provider_id, unchanged.time], ["booked", 1, "10:00"]);
+  } finally {
+    await pool.query("DROP TRIGGER reject_change ON bookings");
+  }
+  assert.match((await b.say("confirm")).reply, /rescheduled.*Robin.*10:30am/);
+  assert.match((await c.say("confirm")).reply, /has changed/);
+  assert.equal(notices.length, 1);
+});
+
+integration("does not disclose current tokens on stale, missing or incorrectly named confirmation", async () => {
+  const chat = session();
+  const quote = await chat.say(request());
+  for (const given of [null, randomUUID()]) {
+    assert.equal((await chat.say("confirm", given)).confirmationToken, undefined);
+  }
+  assert.equal((await chat.say("confirm cancellation", quote.confirmationToken)).status, 409);
+  assert.equal((await records()).length, 0);
+  reference(await chat.say("confirm booking", quote.confirmationToken));
+});
+
+integration("rejects inherited confirmation state after a business slug is reassigned", async () => {
+  const chat = session();
+  const quote = await chat.say(request());
+  await pool.query("UPDATE businesses SET slug = 'retired' WHERE id = 1");
+  await pool.query("UPDATE businesses SET slug = 'demo' WHERE id = 2");
+  assert.match((await chat.say("confirm", quote.confirmationToken)).reply, /latest booking summary/);
+  assert.equal((await records()).length, 0);
+});
+
+integration("requires a reference when multiple targets are possible and ignores negated actions", async () => {
+  const chat = session();
+  await chat.say(request());
+  const first = reference(await chat.say("confirm"));
+  await chat.say(request({ date: tuesday }));
+  const secondRef = reference(await chat.say("confirm"));
+  assert.match((await chat.say("do not cancel")).reply, /No changes/);
+  assert.equal((await chat.say("cancel")).confirmationToken, undefined);
+  assert.match((await chat.say(`cancel ${first} or ${secondRef}`)).reply, /only the booking reference/);
+  const cancel = await chat.say(first);
+  assert.ok(cancel.confirmationToken);
+  assert.match((await chat.say("confirm cancellation")).reply, /has been cancelled/);
+  assert.deepEqual((await records()).map(({ status }) => status), ["cancelled", "booked"]);
+});
+
+integration("keeps saved intervals stable after changing the business timezone and rejects conflicting retries", async () => {
+  const chat = session();
+  const quote = await chat.say(request());
+  const ref = reference(await chat.say("confirm"));
+  await pool.query("UPDATE businesses SET timezone = 'Europe/Paris' WHERE id = 1");
+  assert.match((await session().say(request({ time: "11:00" }))).reply, /unavailable/);
+  const other = session();
+  assert.match((await other.say("cancel " + ref)).reply, /10am \(Europe\/London\)/);
+  assert.match((await other.say("confirm")).reply, /has been cancelled/);
+  assert.match((await chat.say("confirm", quote.confirmationToken)).reply, /already processed.*since changed/);
+  assert.equal((await records())[0].booking_starts_at.toISOString(), "2027-01-04T10:00:00.000Z");
+});
+
+integration("handles off-grid openings, adjacent windows, and typed legacy seconds", async () => {
+  await pool.query(`UPDATE businesses SET booking_hours = '{"mon":[["09:07","09:20"],["09:20","10:10"]]}' WHERE id = 1`);
+  const quote = await session().say("next available; service=Assessment; provider=Alex; name=Jamie Lee; phone=07700900111");
+  assert.match(quote.reply, /9:07am/);
+  await pool.query(`INSERT INTO bookings (business_id, provider_id, service, date, time)
+    VALUES (1, 1, 'Consultation', '${monday}', '09:07:30')`);
+  assert.match((await session().say(request({ time: "09:37", service: "Consultation" }))).reply, /unavailable/);
+  assert.ok((await session().say(request({ time: "09:38", service: "Consultation" }))).confirmationToken);
+});
+
+integration("handles older phone uniqueness constraints without attaching a different client", async () => {
+  await pool.query("ALTER TABLE clients ADD CONSTRAINT test_legacy_phone UNIQUE (business_id, phone)");
+  await pool.query("INSERT INTO clients (business_id, name, phone) VALUES (1, 'Other Person', '07700900111')");
+  try {
+    const chat = session();
+    await chat.say(request());
+    const result = await chat.say("confirm");
+    assert.equal(result.status, 200);
+    assert.match(result.reply, /verify your customer details/);
+    assert.equal((await records()).length, 0);
+    assert.equal((await records("clients")).length, 1);
+  } finally {
+    await pool.query("ALTER TABLE clients DROP CONSTRAINT test_legacy_phone");
+  }
+});
+
+integration("invalidates a previously valid time when an invalid correction was missed by the model", async () => {
+  const chat = session();
+  const quote = await chat.say(request());
+  assert.match((await chat.say("Actually at 25:00")).reply, /appointment time/);
+  await chat.say("confirm", quote.confirmationToken);
+  assert.equal((await records()).length, 0);
+});
+
+integration("rehearses migration and booking writes with native PostgreSQL date, time and status types", async () => {
+  const typedSchema = schema + "_typed";
+  await admin.query(`CREATE SCHEMA ${typedSchema}`);
+  const typed = new pg.Pool({
+    connectionString: url, ssl: false,
+    options: `-c search_path=${typedSchema} -c datestyle=German,DMY`,
+  });
+  const app = createApp({ pool: typed, interpret, clock: () => now, allowedOrigins: ["https://staging.example"] })
+    .listen(0, "127.0.0.1");
+  try {
+    await once(app, "listening");
+    await typed.query(await readFile(new URL("./legacy-schema.sql", import.meta.url), "utf8"));
+    await typed.query(`
+      CREATE TYPE appointment_status AS ENUM ('booked', 'cancelled');
+      ALTER TABLE bookings ALTER COLUMN date TYPE date USING date::date,
+        ALTER COLUMN time TYPE time USING time::time,
+        ALTER COLUMN status TYPE appointment_status USING status::appointment_status;
+    `);
+    const migration = await readFile(new URL("../db/booking-audit.sql", import.meta.url), "utf8");
+    await typed.query(migration);
+    await typed.query(migration);
+    await typed.query(`
+      INSERT INTO businesses (slug, name, timezone, locale, booking_hours) VALUES
+      ('demo', 'Test', 'Europe/London', 'en-GB', '{"mon":[["09:00","17:00"]]}');
+      INSERT INTO services (business_id, name, price_cents, duration_minutes) VALUES (1, 'Assessment', 4950, 60);
+      INSERT INTO providers (business_id, name) VALUES (1, 'Alex');
+      INSERT INTO provider_services VALUES (1, 1);
+    `);
+    const blocked = await fetch(`http://127.0.0.1:${app.address().port}/chat`, {
+      method: "OPTIONS", headers: { Origin: "https://another.example", "Access-Control-Request-Method": "POST" },
+    });
+    assert.equal(blocked.status, 403);
+    const chat = session("demo", randomUUID(), app);
+    await chat.say(request());
+    const ref = reference(await chat.say("confirm"));
+    assert.match((await session("demo", randomUUID(), app).say(request({ time: "10:30" }))).reply, /unavailable/);
+    await assert.rejects(typed.query("UPDATE bookings SET booking_ends_at = booking_starts_at"), { code: "23514" });
+    assert.ok((await chat.say("cancel " + ref)).confirmationToken);
+    assert.match((await chat.say("confirm")).reply, /has been cancelled/);
+  } finally {
+    await new Promise((resolve) => app.close(resolve));
+    await typed.end();
+    await admin.query(`DROP SCHEMA ${typedSchema} CASCADE`);
+  }
+});

@@ -1,5 +1,7 @@
 # Zyra AI — Current Development State
 
+For the booking implementation on the staging audit checkout, see [Booking engine audit](BOOKING_AUDIT.md). The booking descriptions below reflect the pre-audit system.
+
 Last updated: 31 August 2026
 
 This document records the exact current development state of Zyra.
