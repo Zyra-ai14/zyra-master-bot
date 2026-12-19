@@ -2,6 +2,9 @@
   font-family: system-ui,sans-serif;
   color: #1c2330;
   background: #f5f7f7;
+  --panel: #fff;
+  --line: #dce4e3;
+  --accent: #0c6252;
   color-scheme: light;
 }
 
@@ -23,7 +26,7 @@ body {
   align-items: center;
   padding: 16px max(24px,5vw);
   border-bottom: 1px solid #dce4e3;
-  background: white;
+  background: var(--panel);
 }
 
 .brand {
@@ -67,8 +70,8 @@ p {
 
 .toolbar {
   padding: 12px;
-  background: white;
-  border: 1px solid #dce4e3;
+  background: var(--panel);
+  border: 1px solid var(--line);
   border-radius: 12px;
   margin-bottom: 18px;
 }
@@ -83,7 +86,7 @@ button,input,select {
   padding: 8px;
   border: 1px solid #a8b7b5;
   border-radius: 7px;
-  background: white;
+  background: var(--panel);
   color: inherit;
 }
 
@@ -98,7 +101,7 @@ button {
 
 .primary {
   color: white;
-  background: #0c6252;
+  background: var(--accent);
   border-color: #0c6252;
 }
 
@@ -106,8 +109,8 @@ button {
   max-width: 440px;
   margin: 8vh auto;
   padding: 30px;
-  background: white;
-  border: 1px solid #dce4e3;
+  background: var(--panel);
+  border: 1px solid var(--line);
   border-radius: 16px;
 }
 
@@ -125,8 +128,8 @@ form {
 }
 
 .day {
-  background: white;
-  border: 1px solid #dce4e3;
+  background: var(--panel);
+  border: 1px solid var(--line);
   border-radius: 10px;
   min-height: 210px;
   padding: 12px;
@@ -197,4 +200,58 @@ dialog::backdrop {
 
 #appointment-details dd {
   margin: 0;
+}
+
+@media (max-width: 640px) {
+  .top {
+    padding: 12px 16px;
+  }
+
+  main {
+    padding: 22px 16px;
+  }
+
+  .heading {
+    align-items: stretch;
+    gap: 16px;
+  }
+
+  .heading label,
+  .heading select {
+    width: 100%;
+  }
+
+  .toolbar {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .toolbar label {
+    grid-column: span 3;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+
+  .toolbar label select,
+  .toolbar label input[type="date"] {
+    min-width: 0;
+    max-width: 70%;
+  }
+
+  button,
+  select,
+  input[type="date"] {
+    min-height: 44px;
+  }
+
+  .appointment {
+    padding: 12px;
+  }
+
+  #appointment-details {
+    grid-template-columns: minmax(70px, max-content) minmax(0, 1fr);
+  }
 }

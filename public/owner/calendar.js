@@ -4,7 +4,8 @@ const businessSelect = get("business");
 const provider = get("provider");
 const calendar = get("calendar");
 const status = get("status");
-const weekdayMs = 86400000;
+const dayMs = 86400000;
+const compactScreen = window.matchMedia("(max-width: 640px)");
 let businesses = [];
 let activeRequest;
 let providerBusiness;
@@ -34,7 +35,7 @@ function isoDay(instant, timezone) {
 }
 
 function moveDate(days) {
-  dateInput.value = new Date(Date.parse(dateInput.value) + days * weekdayMs).toISOString().slice(0, 10);
+  dateInput.value = new Date(Date.parse(dateInput.value) + days * dayMs).toISOString().slice(0, 10);
 }
 
 function clearContact() {
@@ -102,7 +103,7 @@ function render(data, start, days) {
   calendar.style.setProperty("--days", days);
   const columns = new Map();
   for (let index = 0; index < days; index++) {
-    const date = new Date(Date.parse(start) + index * weekdayMs);
+    const date = new Date(Date.parse(start) + index * dayMs);
     const column = element("section", "");
     column.className = "day";
     column.append(element("h2", label.format(date)));
@@ -148,7 +149,7 @@ async function loadCalendar() {
   const selected = provider.value;
   const start = dateInput.value;
   const days = Number(get("view").value);
-  const end = new Date(Date.parse(start) + days * weekdayMs).toISOString().slice(0, 10);
+  const end = new Date(Date.parse(start) + days * dayMs).toISOString().slice(0, 10);
   const options = new URLSearchParams({ start, end, cancelled: String(get("cancelled").checked) });
   if (selected) options.set("provider", selected);
   status.textContent = "Loading appointments…";
@@ -188,6 +189,7 @@ async function start() {
       return;
     }
     businessSelect.replaceChildren(...businesses.map(({ name, slug }) => new Option(name, slug)));
+    get("view").value = compactScreen.matches ? "1" : "7";
     dateInput.value = isoDay(new Date(), businesses[0].timezone);
     get("dashboard").hidden = false;
     await loadCalendar();

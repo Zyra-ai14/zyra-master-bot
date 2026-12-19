@@ -621,6 +621,9 @@ integration("owner calendar requires a single-use login and live tenant membersh
     assert.deepEqual(calendar.bookings.map(({ service }) => service).sort(), ["Legacy visit", "Overnight visit"]);
     assert.ok(calendar.bookings.every((row) =>
       ["phone", "client_id", "notes", "zyra_reference"].every((field) => !(field in row))));
+    const ownProvider = await (await getOwner("/businesses/demo/calendar" + bounds + "&provider=1")).json();
+    assert.equal(ownProvider.bookings.length, 2);
+    assert.ok(ownProvider.bookings.every(({ provider_id }) => provider_id === 1));
     const filtered = await (await getOwner("/businesses/demo/calendar" + bounds + "&provider=3")).json();
     assert.deepEqual(filtered.bookings, []);
     const cancelled = await (await getOwner("/businesses/demo/calendar" + bounds + "&cancelled=true")).json();
@@ -681,5 +684,27 @@ integration("operator access rotates codes, purges expired credentials and revok
     assert.equal((await pool.query("SELECT 1 FROM owner_memberships WHERE account_id = 1")).rowCount, 1);
   } finally {
     await pool.query("DROP TABLE owner_sessions, owner_login_codes, owner_memberships, owner_accounts");
+  }
+});
+
+
+integration("owner migration failure rolls back new tables without changing the booking schema", async () => {
+  await pool.query("CREATE TABLE owner_sessions (sentinel text)");
+  const migration = await readFile(new URL("../db/owner-calendar.sql", import.meta.url), "utf8");
+  const connection = await pool.connect();
+  try {
+    await assert.rejects(connection.query(migration), { code: "42P07" });
+    await connection.query("ROLLBACK");
+    const { rows: [state] } = await connection.query(
+      `SELECT to_regclass('owner_accounts') IS NULL AS rolled_back,
+              to_regclass('zyra_chat_sessions') IS NOT NULL AS booking_schema,
+              EXISTS (SELECT 1 FROM information_schema.columns
+                      WHERE table_schema = current_schema() AND table_name = 'owner_sessions'
+                        AND column_name = 'sentinel') AS existing_table_preserved`
+    );
+    assert.deepEqual(state, { rolled_back: true, booking_schema: true, existing_table_preserved: true });
+  } finally {
+    connection.release();
+    await pool.query("DROP TABLE owner_sessions");
   }
 });
