@@ -5,6 +5,7 @@ import { once } from "node:events";
 import { test, before, after, beforeEach } from "node:test";
 import pg from "pg";
 import { createApp } from "../index.js";
+import { runOwnerRegression } from "../scripts/staging-owner-regression.js";
 import { expireOwnerAccess, issueOwnerCode, ownerTokenDigest, revokeOwnerAccess } from "../owner-access.js";
 
 const url = process.env.ZYRA_TEST_DATABASE_URL;
@@ -706,5 +707,39 @@ integration("owner migration failure rolls back new tables without changing the 
   } finally {
     connection.release();
     await pool.query("DROP TABLE owner_sessions");
+  }
+});
+
+integration("staging owner runner verifies real permissions and cleans only its credentials", async () => {
+  await pool.query(await readFile(new URL("../db/owner-calendar.sql", import.meta.url), "utf8"));
+  const owner = createApp({ pool, interpret, ownerDashboard: true }).listen(0, "127.0.0.1");
+  await once(owner, "listening");
+  try {
+    await pool.query(`
+      UPDATE businesses SET slug = 'zyra-test-salon' WHERE id = 1;
+      UPDATE businesses SET slug = 'zyra-staging-booking-audit' WHERE id = 2;
+      UPDATE providers SET name = 'Alex Fixture' WHERE id = 3;
+      INSERT INTO owner_accounts (label) VALUES ('Staging Calendar Owner'), ('Staging Calendar Staff');
+      INSERT INTO owner_memberships VALUES (1, 2, 'owner'), (2, 2, 'staff');
+      INSERT INTO owner_login_codes VALUES ('existing-code', 2, now() + interval '1 minute');
+      INSERT INTO owner_sessions VALUES ('existing-session', 2, now() + interval '1 minute');
+      INSERT INTO clients (business_id, name, phone)
+      VALUES (2, 'Taylor Fixture', '07700900123'), (2, 'Morgan Fixture', '07700900124');
+      INSERT INTO bookings (business_id, client_id, provider_id, service, date, time, status, booking_duration_minutes,
+                            booking_price_cents, booking_price_currency, booking_starts_at, booking_ends_at, booking_timezone)
+      SELECT 2, id, 3, 'Synthetic Consultation', '2027-01-04', '10:30', 'cancelled', 45, 5900, 'USD',
+             '2027-01-04T15:30Z', '2027-01-04T16:15Z', 'America/New_York'
+      FROM clients WHERE business_id = 2;
+    `);
+    const evidence = [];
+    await runOwnerRegression({ pool, baseUrl: `http://127.0.0.1:${owner.address().port}`, report: (line) => evidence.push(line) });
+    assert.equal(evidence.length, 4);
+    assert.match(evidence[2], /direct server-side staff denial/);
+    assert.deepEqual((await pool.query("SELECT token_digest FROM owner_login_codes")).rows, [{ token_digest: "existing-code" }]);
+    assert.deepEqual((await pool.query("SELECT token_digest FROM owner_sessions")).rows, [{ token_digest: "existing-session" }]);
+    assert.equal((await pool.query("SELECT count(*)::int AS n FROM bookings")).rows[0].n, 2);
+  } finally {
+    await new Promise((resolve) => owner.close(resolve));
+    await pool.query("DROP TABLE owner_sessions, owner_login_codes, owner_memberships, owner_accounts");
   }
 });
