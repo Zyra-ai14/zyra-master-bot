@@ -6,6 +6,7 @@ import { test, before, after, beforeEach } from "node:test";
 import pg from "pg";
 import { createApp } from "../index.js";
 import { commitBookingChange } from "../booking-mutations.js";
+import { runOwnerEditsRegression } from "../scripts/staging-owner-edits-regression.js";
 import { runOwnerRegression } from "../scripts/staging-owner-regression.js";
 import { expireOwnerAccess, issueOwnerCode, ownerTokenDigest, revokeOwnerAccess } from "../owner-access.js";
 
@@ -872,6 +873,35 @@ integration("owner mutations authorize at confirmation, race with chat and audit
     assert.ok((await session().say(request({ time: moved.time, name: "Released Slot", phone: "07700900777" }))).confirmationToken);
   } finally {
     await new Promise((resolve) => ownerApp.close(resolve));
+    await pool.query("DROP TABLE owner_booking_audit, owner_booking_intents, owner_sessions, owner_login_codes, owner_memberships, owner_accounts");
+  }
+});
+
+integration("staging edit runner exercises both channels and cancels only its fixtures", async () => {
+  await pool.query(await readFile(new URL("../db/owner-calendar.sql", import.meta.url), "utf8"));
+  await pool.query(await readFile(new URL("../db/owner-booking-changes.sql", import.meta.url), "utf8"));
+  await pool.query(`
+    UPDATE businesses SET slug = 'zyra-staging-booking-audit', booking_hours = '{"wed":[["09:07","17:00"]]}' WHERE id = 2;
+    UPDATE providers SET name = 'Alex Fixture' WHERE id = 3;
+    UPDATE services SET name = 'Synthetic Consultation' WHERE id = 3;
+    INSERT INTO owner_accounts (label) VALUES ('Staging Calendar Owner'), ('Staging Calendar Staff');
+    INSERT INTO owner_memberships VALUES (1, 2, 'owner'), (2, 2, 'staff');
+    INSERT INTO owner_login_codes VALUES ('preexisting-code', 2, now() + interval '1 hour');
+  `);
+  const live = createApp({ pool: secondPool, interpret, ownerDashboard: true, ownerBookingChanges: true, clock: () => now })
+    .listen(0, "127.0.0.1");
+  await once(live, "listening");
+  try {
+    const messages = [];
+    await runOwnerEditsRegression({ pool, port: live.address().port, report: (line) => messages.push(line), clock: () => now });
+    assert.equal(messages.length, 4);
+    assert.match(messages[1], /produced one winner/);
+    assert.ok((await records()).every(({ status }) => status === "cancelled"));
+    assert.equal((await pool.query("SELECT 1 FROM owner_sessions")).rowCount, 0);
+    assert.deepEqual((await pool.query("SELECT token_digest FROM owner_login_codes")).rows.map(({ token_digest }) => token_digest), ["preexisting-code"]);
+    assert.equal((await pool.query("SELECT 1 FROM zyra_chat_sessions")).rowCount, 0);
+  } finally {
+    await new Promise((resolve) => live.close(resolve));
     await pool.query("DROP TABLE owner_booking_audit, owner_booking_intents, owner_sessions, owner_login_codes, owner_memberships, owner_accounts");
   }
 });

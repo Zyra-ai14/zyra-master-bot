@@ -115,4 +115,16 @@ export PATH="/mise/installs/node/26.14.0/bin:$PATH"
 node scripts/staging-owner-changes-migrate.js
 ```
 
-The next increment is automated live owner edit acceptance with synthetic fixtures. Managed identity provisioning and the verified PostgreSQL CA remain on the roadmap and the mandatory public-launch checklist.
+Automated live owner edit acceptance with synthetic fixtures is prepared. The staging operator verified revision `238e0d8` with edits disabled and at 18:52 confirmed the migration created both tables and three valid indexes. Managed identity provisioning and the verified PostgreSQL CA remain on the roadmap and the mandatory public-launch checklist.
+
+
+The [owner edit runner](scripts/staging-owner-edits-regression.js) executes from the Railway staging backend over its private connection. It requires both feature flags, an empty synthetic provider day, and no booking notification endpoint. It obtains fresh owner and staff sessions, confirms the intended chat quote only after comparing it with the stored pending details, and races a second chat confirmation against the owner move. It verifies exactly one winner, retries, stale preview denial, rescheduling, cancellation, slot release and before/after audit fields. It cancels only synthetic bookings identifiable by the generated contacts and removes only its credentials and chat sessions. Synthetic client rows and cancelled booking/audit history preserve the test evidence. If cleanup reports an error, use the reported booking ID to check the synthetic tenant before retrying.
+
+Once the runner revision is active with edits disabled, enable `OWNER_BOOKING_CHANGES_ENABLED=true` in the staging backend. Run the command below in the active staging SSH shell, with no secrets in the output. If it fails, leave or return the edit flag to disabled and investigate the first reported failure.
+
+```sh
+export PATH="/mise/installs/node/26.14.0/bin:$PATH"
+node scripts/staging-owner-edits-regression.js
+```
+
+PostgreSQL certificate verification remains a mandatory launch item. The runner requires encrypted private PostgreSQL transport and verifies the server certificate when a trusted `STAGING_DATABASE_CA` is provided.

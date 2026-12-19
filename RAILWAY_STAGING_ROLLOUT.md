@@ -178,8 +178,8 @@ The read-only synthetic pilot acceptance is complete. All unchecked mandatory pu
 
 - [x] Owner-only confirmation and an atomic audit record passed the local 42-test suite, including a competing chat booking and audit-insert rollback.
 - [x] Mobile Chromium verified review, explicit confirmation and calendar refresh with mocked responses.
-- [ ] Verify the owner edit candidate runs in Railway staging with the edit flag unset.
-- [ ] Apply and verify the additive owner edit migration on staging.
+- [x] Verified Railway staging revision `238e0d8` active with the edit flag unset.
+- [x] Applied the additive staging owner edit migration at 18:52. The guarded command verified two tables and three valid indexes, with edits disabled.
 - [ ] Enable owner edits for the synthetic staging pilot and verify live owner, staff, cross-tenant, audit and chat regression cases.
 
 Public release remains gated on the mandatory controls above, including database certificate verification.
