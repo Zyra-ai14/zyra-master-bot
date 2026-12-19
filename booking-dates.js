@@ -50,6 +50,13 @@ function exactDate(year, month, day) {
 export function resolveRelativeDateToIso(value, timeZone, locale, now = new Date()) {
   if (typeof value !== "string") return null;
   const raw = value.trim().toLowerCase();
+  // The extractor may preserve the weekday together with the written date.
+  const weekdayPrefix = /^([a-z]+),?\s+(.+)$/.exec(raw);
+  if (weekdayPrefix && weekdays.includes(weekdayPrefix[1]) &&
+      weekdayPrefix[2].match(writtenDate)?.[0] === weekdayPrefix[2]) {
+    const date = resolveRelativeDateToIso(weekdayPrefix[2], timeZone, locale, now);
+    return date && weekdays[new Date(date).getUTCDay()] === weekdayPrefix[1] ? date : null;
+  }
   if (raw.match(isoDate)?.[0] === raw) return raw;
 
   const numeric = raw.match(numericDate);

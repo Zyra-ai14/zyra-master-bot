@@ -21,3 +21,9 @@ test("validates locale-specific numeric and written dates, and strict time forma
   assert.equal(normalizeTimeInput("1735"), "17:35");
   for (const value of ["24:00", "14pm", "9:60", "0am"]) assert.equal(normalizeTimeInput(value), null);
 });
+
+test("resolves a written date with its weekday and rejects a conflicting weekday", () => {
+  const now = new Date("2026-12-19T13:21Z");
+  assert.equal(resolveRelativeDateToIso("Monday, 4 January 2027", "America/New_York", "en-US", now), "2027-01-04");
+  assert.equal(resolveRelativeDateToIso("Tuesday, 4 January 2027", "America/New_York", "en-US", now), null);
+});

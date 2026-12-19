@@ -199,6 +199,19 @@ integration("blocks overlapping null-status legacy bookings, permits adjacency, 
   assert.match((await duplicate.say(request({ time: "10:30" }))).reply, /unavailable/);
 });
 
+integration("checks an overlap when the model includes the weekday in the appointment date", async () => {
+  const first = session();
+  await first.say(request());
+  reference(await first.say("confirm"));
+  const overlap = await session().say(request({
+    date: "Monday, 4 January 2027", time: "10:30", name: "Morgan Fixture", phone: "07700900124",
+  }));
+  assert.match(overlap.reply, /unavailable/);
+  assert.equal(overlap.confirmationToken, undefined);
+  assert.equal((await records()).length, 1);
+  assert.equal((await records("clients")).length, 1);
+});
+
 integration("checks true next availability against openings, duration and booked intervals", async () => {
   const a = session();
   await a.say(request({ time: "09:00" }));

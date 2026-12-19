@@ -48,3 +48,9 @@ Confirmed appointments now store UTC intervals and the original time zone, prese
 See [Railway staging rollout](RAILWAY_STAGING_ROLLOUT.md) for migration rehearsal, opening hours, live AI acceptance and rollback. Existing hosted schema details and live results remain unverified.
 
 Second-pass automated results supersede the initial test counts above. **31 passed** on the final local implementation. The run included 27 disposable PostgreSQL 16 integration checks with mocked AI and notifications and four JavaScript or mocked browser checks. The migration ran twice on both text-based and native date/time/enum fixtures, including a non-ISO database date style. Live OpenAI, hosted Railway and outbound notification behavior were outside the run.
+
+## Live staging follow-up
+
+Live staging rejected the 09:30 New York request after receiving the date in ISO format. The existing booking ran from 09:07 to 09:52, and the first alternative was exactly 09:52. The other alternatives, 09:53 and 09:54, were valid but too close together to give the caller meaningful choices. A UX follow-up should preserve the earliest valid slot and space subsequent suggestions farther apart while still offering options within narrow opening windows. No alternative was confirmed.
+
+The first overlap attempt also exposed a date-parsing issue. The parser now handles a model-extracted written date with a weekday prefix and checks that the weekday matches. The full 33-test suite passed locally on PostgreSQL 18.7. Live validation of the new revision remains pending.
