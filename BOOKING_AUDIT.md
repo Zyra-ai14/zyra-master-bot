@@ -82,3 +82,5 @@ Local acceptance passed. The prior staged deployment passed the core live lifecy
 ## Live closeout acceptance
 
 Railway staging ran `3c1d3f7`. The operator verified that the notes quote retained the side-entrance instruction and excluded the time-zone wording while keeping the correct price, duration and local time. The quote displayed a duplicate full stop after the note. The alternative-spacing test rejected 10:45 against a 10:30–11:15 synthetic booking and offered 11:15, 09:45 and 09:30. The suggestions were at least 15 minutes apart, and none was confirmed. Both UX acceptance checks passed. Cancellation of the temporary spacing fixture is tracked separately until the operator verifies it.
+
+The operator reported recovering Morgan’s temporary staging booking by reference in a fresh session and completing explicit cancellation. The final read-only staging check must still confirm the cancelled row and show no active overlap on the 15:30–16:15 UTC interval. This is a database evidence item, separate from the passed live UX cases.

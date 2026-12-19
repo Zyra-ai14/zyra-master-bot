@@ -4,6 +4,7 @@ import { OpenAI } from "openai";
 import pg from "pg";
 import { fileURLToPath } from "node:url";
 import { resolve } from "node:path";
+import { expireOwnerAccess } from "./owner-access.js";
 import { ownerCalendar } from "./owner-calendar.js";
 import { createBookingChat } from "./booking-chat.js";
 
@@ -66,7 +67,8 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     if (!response.ok) throw new Error("Booking notification failed");
   });
   const allowedOrigins = process.env.CHAT_ALLOWED_ORIGINS?.split(",").map((origin) => origin.trim()).filter(Boolean);
-  createApp({ pool, interpret, notify, allowedOrigins, ownerDashboard: process.env.OWNER_DASHBOARD_ENABLED === "true" }).listen(process.env.PORT || 3000);
+  const ownerDashboard = process.env.OWNER_DASHBOARD_ENABLED === "true";
+  createApp({ pool, interpret, notify, allowedOrigins, ownerDashboard }).listen(process.env.PORT || 3000);
   setInterval(() => {
     pool.query(`WITH expired AS (
       SELECT business_slug, session_id FROM zyra_chat_sessions
@@ -75,5 +77,6 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     ) DELETE FROM zyra_chat_sessions AS sessions USING expired
     WHERE sessions.business_slug = expired.business_slug AND sessions.session_id = expired.session_id`)
       .catch(() => console.error("Expired chat session cleanup failed."));
+    if (ownerDashboard) expireOwnerAccess(pool).catch(() => console.error("Expired owner access cleanup failed."));
   }, 60000).unref();
 }

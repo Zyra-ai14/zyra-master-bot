@@ -1,17 +1,16 @@
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
+import { ownerTokenDigest, ownerTokenShape } from "./owner-access.js";
 import { Router } from "express";
 import { validDate } from "./booking-calendar.js";
 
 const cookieName = "__Host-zyra-owner";
-const tokenShape = /^[A-Za-z0-9_-]{43}$/;
-const digest = (value) => createHash("sha256").update(value).digest("hex");
 const cookieOptions = { httpOnly: true, secure: true, sameSite: "strict", path: "/" };
 const dayMs = 86400000;
 
 function sessionDigest(req) {
   const value = req.headers.cookie?.split(";").map((part) => part.trim())
     .find((part) => part.startsWith(cookieName + "="))?.slice(cookieName.length + 1);
-  return tokenShape.test(value || "") ? digest(value) : null;
+  return ownerTokenShape.test(value || "") ? ownerTokenDigest(value) : null;
 }
 
 function sameOrigin(req, res, next) {
@@ -30,16 +29,21 @@ export function ownerCalendar(pool) {
   api.post("/session", sameOrigin, async (req, res, next) => {
     try {
       const code = req.body?.code;
-      if (typeof code !== "string" || !tokenShape.test(code)) return res.sendStatus(401);
+      if (typeof code !== "string" || !ownerTokenShape.test(code)) return res.sendStatus(401);
       const token = randomBytes(32).toString("base64url");
       const { rowCount } = await pool.query(
-        `WITH consumed AS (
-           DELETE FROM owner_login_codes
-           WHERE token_digest = $1 AND expires_at > now()
-           RETURNING account_id
+        `WITH account AS MATERIALIZED (
+           SELECT a.id FROM owner_accounts a JOIN owner_login_codes c ON c.account_id = a.id
+           WHERE c.token_digest = $1 AND c.expires_at > clock_timestamp()
+             AND EXISTS (SELECT 1 FROM owner_memberships m WHERE m.account_id = a.id)
+           FOR UPDATE OF a
+         ), consumed AS (
+           DELETE FROM owner_login_codes c USING account a
+           WHERE c.token_digest = $1 AND c.account_id = a.id AND c.expires_at > clock_timestamp()
+           RETURNING c.account_id
          ) INSERT INTO owner_sessions (token_digest, account_id, expires_at)
            SELECT $2, account_id, now() + interval '8 hours' FROM consumed`,
-        [digest(code), digest(token)]
+        [ownerTokenDigest(code), ownerTokenDigest(token)]
       );
       if (!rowCount) return res.sendStatus(401);
       res.cookie(cookieName, token, { ...cookieOptions, maxAge: 8 * 60 * 60 * 1000 }).sendStatus(204);

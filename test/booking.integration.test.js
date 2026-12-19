@@ -5,6 +5,7 @@ import { once } from "node:events";
 import { test, before, after, beforeEach } from "node:test";
 import pg from "pg";
 import { createApp } from "../index.js";
+import { expireOwnerAccess, issueOwnerCode, ownerTokenDigest, revokeOwnerAccess } from "../owner-access.js";
 
 const url = process.env.ZYRA_TEST_DATABASE_URL;
 const schema = "zyra_test_" + randomUUID().replaceAll("-", "");
@@ -629,6 +630,39 @@ integration("owner calendar requires a single-use login and live tenant membersh
     assert.equal((await getOwner("/businesses")).status, 401);
   } finally {
     await new Promise((resolve) => owner.close(resolve));
+    await pool.query("DROP TABLE owner_sessions, owner_login_codes, owner_memberships, owner_accounts");
+  }
+});
+
+
+integration("operator access rotates codes, purges expired credentials and revokes active sessions", async () => {
+  await pool.query(await readFile(new URL("../db/owner-calendar.sql", import.meta.url), "utf8"));
+  try {
+    await pool.query(`
+      INSERT INTO owner_accounts (label) VALUES ('First operator'), ('Second operator'), ('Unassigned');
+      INSERT INTO owner_memberships VALUES (1, 1, 'owner'), (2, 2, 'staff');
+    `);
+    await assert.rejects(issueOwnerCode(pool, 3), /no business memberships/);
+    const oldCode = await issueOwnerCode(pool, 1);
+    const otherCode = await issueOwnerCode(pool, 2);
+    const freshCode = await issueOwnerCode(pool, 1);
+    const { rows: codes } = await pool.query("SELECT token_digest FROM owner_login_codes ORDER BY account_id");
+    assert.deepEqual(codes.map(({ token_digest }) => token_digest), [ownerTokenDigest(freshCode), ownerTokenDigest(otherCode)]);
+    assert.notEqual(oldCode, freshCode);
+    await pool.query(`
+      INSERT INTO owner_login_codes VALUES ('expired-code', 1, now() - interval '1 minute');
+      INSERT INTO owner_sessions VALUES
+        ('expired-session', 1, now() - interval '1 minute'),
+        ('first-session', 1, now() + interval '1 hour'),
+        ('second-session', 2, now() + interval '1 hour');
+    `);
+    await expireOwnerAccess(pool);
+    assert.equal((await pool.query("SELECT 1 FROM owner_login_codes WHERE token_digest = 'expired-code'")).rowCount, 0);
+    assert.equal((await pool.query("SELECT 1 FROM owner_sessions WHERE token_digest = 'expired-session'")).rowCount, 0);
+    assert.deepEqual(await revokeOwnerAccess(pool, 1), { codes: 1, sessions: 1 });
+    assert.equal((await pool.query("SELECT 1 FROM owner_sessions WHERE account_id = 2")).rowCount, 1);
+    assert.equal((await pool.query("SELECT 1 FROM owner_memberships WHERE account_id = 1")).rowCount, 1);
+  } finally {
     await pool.query("DROP TABLE owner_sessions, owner_login_codes, owner_memberships, owner_accounts");
   }
 });
