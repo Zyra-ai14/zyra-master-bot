@@ -78,3 +78,7 @@ Confirmation now takes a business row lock only with a matching, unexpired pendi
 | Integrity and deployment | Confirmed rows retain duration, price, local zone and UTC interval. The staging migration and actual backup restore were verified separately. Public release still requires a verified database TLS configuration and production data preflight in an independently authorized release. |
 
 Local acceptance passed. The prior staged deployment passed the core live lifecycle. The closeout candidate still needs a staging deploy and live checks of the two UX fixes before marking the release accepted. The next phase is scoped in [Business owner dashboard and calendar](BUSINESS_OWNER_DASHBOARD_PLAN.md).
+
+## Live closeout acceptance
+
+Railway staging ran `3c1d3f7`. The operator verified that the notes quote retained the side-entrance instruction and excluded the time-zone wording while keeping the correct price, duration and local time. The quote displayed a duplicate full stop after the note. The alternative-spacing test rejected 10:45 against a 10:30–11:15 synthetic booking and offered 11:15, 09:45 and 09:30. The suggestions were at least 15 minutes apart, and none was confirmed. Both UX acceptance checks passed. Cancellation of the temporary spacing fixture is tracked separately until the operator verifies it.

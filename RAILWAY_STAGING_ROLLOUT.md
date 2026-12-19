@@ -147,7 +147,18 @@ The operator removed staging deployment `0e2f9ba7` (commit `2912320`) and verifi
 - [x] `ff09891` active on staging and full 33-test automated suite passed against local PostgreSQL 18.7.
 - [x] Live staging checks passed for quote-only behavior, quote expiry, confirmation, written-date overlap, reschedule on the same row, cancellation, and slot release.
 - [x] Closeout candidate passed all 36 automated tests against local PostgreSQL 18.7.
-- [ ] Publish the approved closeout commit to `staging` and verify Railway activates the exact revision. No additional migration applies.
-- [ ] In the New York fixture, request a quote with “New York time” and verify that the time-zone wording stays out of Notes. Include an explicit appointment instruction in another quote and verify it is retained. Leave both unconfirmed.
-- [ ] Verify alternative spacing with a synthetic conflict. Keep the earliest available slot and verify that displayed alternatives are at least 15 minutes apart. Cancel any temporary confirmed fixture booking through the normal flow.
+- [x] Publish the approved closeout commit to `staging` and verify Railway activates the exact revision. No additional migration applies.
+- [x] In the New York fixture, request a quote with “New York time” and verify that the time-zone wording stays out of Notes. Include an explicit appointment instruction in another quote and verify it is retained. Leave both unconfirmed.
+- [x] Verify alternative spacing with a synthetic conflict. Keep the earliest available slot and verify that displayed alternatives are at least 15 minutes apart. No alternatives were confirmed.
 - [ ] Confirm remaining operational controls before public launch, including request limits, model spend controls, verified database TLS, and a fresh backup and legacy data review for the intended environment. Any production access or release requires separate authorization.
+
+- [ ] Cancel the temporary staging booking used for the spacing test and verify the stored status.
+
+### Mandatory public-release security gates
+
+- [ ] Verify request rate limits and enforce model spend caps at the public ingress.
+- [ ] Verify the database server identity with TLS and the expected trust configuration.
+- [ ] Perform separately authorized production data and membership preflight. Reconcile legacy bookings, ambiguous customer records and UTC interval snapshots where required.
+- [ ] Inventory all calendar writers and verify they use the same transaction and availability rules.
+- [ ] Keep session credentials and booking references out of logs, transcripts, notification payloads and screenshots. Verify retention and revocation.
+- [ ] Before enabling the owner dashboard, verify trusted owner provisioning, tenant scope, revocation, expiry cleanup, and denial of unauthorized reads.

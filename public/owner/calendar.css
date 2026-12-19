@@ -1,0 +1,161 @@
+:root {
+  font-family: system-ui,sans-serif;
+  color: #1c2330;
+  background: #f5f7f7;
+  color-scheme: light;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+}
+
+[hidden] {
+  display: none!important;
+}
+
+.top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 16px max(24px,5vw);
+  border-bottom: 1px solid #dce4e3;
+  background: white;
+}
+
+.brand {
+  font-size: 1.6rem;
+  font-weight: 800;
+  letter-spacing: -.08em;
+}
+
+.brand span {
+  color: #06705c;
+}
+
+main {
+  width: min(1400px,100%);
+  margin: auto;
+  padding: 36px max(24px,4vw);
+}
+
+h1 {
+  font-size: clamp(2rem,5vw,3.25rem);
+  margin: 0;
+  letter-spacing: -.06em;
+}
+
+p {
+  margin: .5rem 0;
+  color: #45535b;
+}
+
+.heading,.toolbar {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.heading {
+  justify-content: space-between;
+  margin-bottom: 22px;
+}
+
+.toolbar {
+  padding: 12px;
+  background: white;
+  border: 1px solid #dce4e3;
+  border-radius: 12px;
+  margin-bottom: 18px;
+}
+
+label {
+  font-size: .88rem;
+  font-weight: 600;
+}
+
+button,input,select {
+  font: inherit;
+  padding: 8px;
+  border: 1px solid #a8b7b5;
+  border-radius: 7px;
+  background: white;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+:focus-visible {
+  outline: 3px solid #087b66;
+  outline-offset: 2px;
+}
+
+.primary {
+  color: white;
+  background: #0c6252;
+  border-color: #0c6252;
+}
+
+#login {
+  max-width: 440px;
+  margin: 8vh auto;
+  padding: 30px;
+  background: white;
+  border: 1px solid #dce4e3;
+  border-radius: 16px;
+}
+
+form {
+  display: grid;
+  gap: 12px;
+  margin-top: 20px;
+}
+
+#calendar {
+  display: grid;
+  grid-template-columns: repeat(var(--days,7),minmax(145px,1fr));
+  gap: 8px;
+  overflow: auto;
+}
+
+.day {
+  background: white;
+  border: 1px solid #dce4e3;
+  border-radius: 10px;
+  min-height: 210px;
+  padding: 12px;
+}
+
+.day h2 {
+  font-size: .9rem;
+  margin: 0 0 12px;
+}
+
+.appointment {
+  background: #e4f3ee;
+  border-left: 3px solid #16816b;
+  border-radius: 5px;
+  padding: 9px;
+  margin: 7px 0;
+  overflow-wrap: anywhere;
+}
+
+.appointment strong,.appointment span {
+  display: block;
+}
+
+.appointment span {
+  font-size: .8rem;
+  margin-top: 3px;
+}
+
+.appointment.cancelled {
+  background: #eef0f1;
+  border-color: #657480;
+}

@@ -14,3 +14,31 @@ Start implementation on a separate branch after the booking engine closeout cand
 Extract the booking mutation transaction into a shared service before exposing owner writes. Chat and dashboard must use the same business lock, availability rules, tenant validation, and version checks. Record the acting owner, reason and action for changes. Apply authorization again inside the mutation boundary. A concurrent chat and dashboard request must leave at most one conflicting booking. Verify audit records, idempotent retries, stale updates, and cancellation slot release before allowing dashboard writes.
 
 Treat a calendar export, customer directory, billing, provider-specific schedules, and appointment changes as separate increments. Staff recovery for legacy bookings and verified phone normalization require their own decisions and acceptance cases.
+
+## Local implementation
+
+The first branch delivers day and week calendars and a business and provider filter at `/owner/`. The API is disabled until `OWNER_DASHBOARD_ENABLED=true` is explicitly configured. It uses server-side sessions, live memberships, and the additive [owner calendar schema](db/owner-calendar.sql). For the pilot, an authorized operator issues a single-use login code privately. Managed owner onboarding and identity-provider integration are pending. The session cookie requires a secure browser origin.
+
+For a disposable rehearsal, apply the booking migration and then the owner schema. Create an account and grant membership to one synthetic business. Generate a one-time code and its digest locally using the command below. Give only the code to the operator testing sign-in and store only the digest. The database connection and the login code are private.
+
+```sh
+node --input-type=module -e 'import { randomBytes, createHash } from "node:crypto"; const code = randomBytes(32).toString("base64url"); console.log("Code:", code); console.log("Digest:", createHash("sha256").update(code).digest("hex"));'
+```
+
+```sql
+BEGIN;
+INSERT INTO owner_accounts (label) VALUES ('Synthetic calendar operator') RETURNING id;
+-- Substitute the returned account ID and the locally generated digest.
+INSERT INTO owner_memberships (account_id, business_id, role)
+SELECT YOUR_ACCOUNT_ID, id, 'owner'
+FROM businesses WHERE slug = 'zyra-staging-booking-audit';
+INSERT INTO owner_login_codes (token_digest, account_id, expires_at)
+VALUES ('YOUR_DIGEST', YOUR_ACCOUNT_ID, now() + interval '10 minutes');
+COMMIT;
+```
+
+Use the login code in the owner calendar and check both the visible business and the unauthorised route for the second business. The authenticated list omits contact fields and private booking references. The calendar is read-only for owners and staff alike. The API enforces a 31-day bound and asks the caller to narrow views containing over 1,000 results.
+
+Before opening the owner pilot beyond synthetic data, verify owner provisioning and revocation, operational cleanup of expired login codes and sessions, HTTPS and proxy behavior, ingress limits, and the existing mandatory launch requirements in the [staging release checklist](RAILWAY_STAGING_ROLLOUT.md). Use existing role membership rather than creating administrative public routes to issue codes.
+
+Local verification on PostgreSQL 18.7 passed all 37 tests. The owner integration test covers atomic single-use code exchange, cross-origin rejection, tenant-scoped reads, a booking spanning midnight, legacy rows, cancelled and provider filters, membership revocation, logout, and exclusion of customer contact data. A Chromium smoke check verified that the sign-in form appears and the calendar stays hidden before authentication. Live owner staging validation and managed identity provisioning remain pending.

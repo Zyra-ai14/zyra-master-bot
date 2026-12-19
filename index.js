@@ -4,6 +4,7 @@ import { OpenAI } from "openai";
 import pg from "pg";
 import { fileURLToPath } from "node:url";
 import { resolve } from "node:path";
+import { ownerCalendar } from "./owner-calendar.js";
 import { createBookingChat } from "./booking-chat.js";
 
 export function createApp(options) {
@@ -16,6 +17,13 @@ export function createApp(options) {
     next();
   }, cors());
   app.use(express.json({ limit: "16kb" }));
+  app.use(["/owner", "/public/owner"], (_req, res, next) => {
+    if (!options.ownerDashboard) return res.sendStatus(404);
+    res.set("Content-Security-Policy", "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
+    res.set("Referrer-Policy", "no-referrer");
+    next();
+  });
+  if (options.ownerDashboard) app.use("/owner/api", ownerCalendar(options.pool));
   const publicDir = fileURLToPath(new URL("./public/", import.meta.url));
   app.use(express.static(publicDir));
   app.use("/public", express.static(publicDir));
@@ -58,7 +66,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     if (!response.ok) throw new Error("Booking notification failed");
   });
   const allowedOrigins = process.env.CHAT_ALLOWED_ORIGINS?.split(",").map((origin) => origin.trim()).filter(Boolean);
-  createApp({ pool, interpret, notify, allowedOrigins }).listen(process.env.PORT || 3000);
+  createApp({ pool, interpret, notify, allowedOrigins, ownerDashboard: process.env.OWNER_DASHBOARD_ENABLED === "true" }).listen(process.env.PORT || 3000);
   setInterval(() => {
     pool.query(`WITH expired AS (
       SELECT business_slug, session_id FROM zyra_chat_sessions

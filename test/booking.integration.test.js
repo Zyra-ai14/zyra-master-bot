@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { test, before, after, beforeEach } from "node:test";
 import pg from "pg";
@@ -571,4 +571,64 @@ integration("rejects an invalid confirmation even while the business row is lock
     writer.release();
   }
   reference(await chat.say("confirm", quote.confirmationToken));
+});
+
+integration("owner calendar requires a single-use login and live tenant membership", async () => {
+  await pool.query(await readFile(new URL("../db/owner-calendar.sql", import.meta.url), "utf8"));
+  await pool.query(`
+    INSERT INTO owner_accounts (label) VALUES ('Synthetic operator');
+    INSERT INTO owner_memberships VALUES (1, 1, 'owner');
+    INSERT INTO bookings (business_id, provider_id, service, date, time, status)
+      VALUES (1, 1, 'Legacy visit', '${monday}', '09:00', 'booked'),
+             (2, 3, 'Other tenant', '${monday}', '09:00', 'booked'),
+             (1, 1, 'Cancelled visit', '${monday}', '16:00', 'cancelled');
+    INSERT INTO bookings (business_id, provider_id, service, date, time, status,
+                          booking_starts_at, booking_ends_at, booking_timezone)
+      VALUES (1, 1, 'Overnight visit', '2027-01-03', '23:30', 'booked',
+              '2027-01-03T23:30Z', '2027-01-04T00:30Z', 'Europe/London');
+  `);
+  const code = randomBytes(32).toString("base64url");
+  await pool.query("INSERT INTO owner_login_codes VALUES ($1, 1, now() + interval '10 minutes')",
+    [createHash("sha256").update(code).digest("hex")]);
+  const owner = createApp({ pool, interpret, ownerDashboard: true }).listen(0, "127.0.0.1");
+  await once(owner, "listening");
+  const url = `http://127.0.0.1:${owner.address().port}/owner/api`;
+  const bounds = `?start=${monday}&end=${tuesday}`;
+  const login = (site) => fetch(url + "/session", {
+    method: "POST", headers: { "Content-Type": "application/json", "Sec-Fetch-Site": site },
+    body: JSON.stringify({ code }),
+  });
+  try {
+    assert.equal((await fetch(url + "/businesses")).status, 401);
+    assert.equal((await login("cross-site")).status, 403);
+    const attempts = await Promise.all([login("same-origin"), login("same-origin")]);
+    assert.deepEqual(attempts.map(({ status }) => status).sort(), [204, 401]);
+    const header = attempts.find(({ status }) => status === 204).headers.get("set-cookie");
+    assert.match(header, /HttpOnly.*Secure.*SameSite=Strict/);
+    const headers = { Cookie: header.split(";")[0] };
+    const getOwner = (path) => fetch(url + path, { headers });
+    const businesses = await (await getOwner("/businesses")).json();
+    assert.deepEqual(businesses.businesses.map(({ slug }) => slug), ["demo"]);
+    assert.equal((await getOwner("/businesses/other/calendar" + bounds)).status, 404);
+    assert.equal((await getOwner("/businesses/demo/calendar?start=2027-01-04&end=2027-03-04")).status, 400);
+    const response = await getOwner("/businesses/demo/calendar" + bounds);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    const calendar = await response.json();
+    assert.deepEqual(calendar.bookings.map(({ service }) => service).sort(), ["Legacy visit", "Overnight visit"]);
+    assert.ok(calendar.bookings.every((row) =>
+      ["phone", "client_id", "notes", "zyra_reference"].every((field) => !(field in row))));
+    const filtered = await (await getOwner("/businesses/demo/calendar" + bounds + "&provider=3")).json();
+    assert.deepEqual(filtered.bookings, []);
+    const cancelled = await (await getOwner("/businesses/demo/calendar" + bounds + "&cancelled=true")).json();
+    assert.equal(cancelled.bookings.length, 3);
+    await pool.query("DELETE FROM owner_memberships WHERE account_id = 1");
+    assert.equal((await getOwner("/businesses/demo/calendar" + bounds)).status, 404);
+    const logout = await fetch(url + "/session", { method: "DELETE", headers: { ...headers, "Sec-Fetch-Site": "same-origin" } });
+    assert.equal(logout.status, 204);
+    assert.equal((await getOwner("/businesses")).status, 401);
+  } finally {
+    await new Promise((resolve) => owner.close(resolve));
+    await pool.query("DROP TABLE owner_sessions, owner_login_codes, owner_memberships, owner_accounts");
+  }
 });
