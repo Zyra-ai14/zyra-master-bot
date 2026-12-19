@@ -1,6 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { calendar, futureAppointment, loadCatalog, suggestTimes, validDate } from "./booking-calendar.js";
+import {
+  checkAvailability, commitBookingChange, findClient, getAppointment, loadBookingBusiness, priceOf, quote, unique,
+} from "./booking-mutations.js";
+import { futureAppointment, loadCatalog, suggestTimes, validDate } from "./booking-calendar.js";
 import {
   extractDateFromText, extractTimeFromText, formatCustomerDate,
   formatTimeForHumans, normalizeTimeInput, resolveRelativeDateToIso,
@@ -28,11 +31,6 @@ function customerName(value) {
   return name;
 }
 
-const unique = (items, name) => {
-  const matches = items.filter((item) => folded(item.name) === folded(name));
-  return matches.length === 1 ? matches[0] : undefined;
-};
-
 function mentioned(items, input) {
   return [...items].sort((a, b) => b.name.length - a.name.length).find(({ name }) => {
     const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -40,59 +38,9 @@ function mentioned(items, input) {
   });
 }
 
-async function findClient(db, business, draft) {
-  const { rows } = await db.query(
-    `SELECT id FROM clients WHERE business_id = $1 AND
-      regexp_replace(phone, '[^0-9+]', '', 'g') = $2
-      AND lower(regexp_replace(trim(name), '[[:space:]]+', ' ', 'g')) = lower($3)`,
-    [business.id, draft.phone, draft.name]
-  );
-  if (rows.length > 1) return { ambiguous: true };
-  return { clientId: rows[0]?.id };
-}
-
-async function getAppointment(db, business, reference) {
-  if (!reference) return;
-  const { rows: [row] } = await db.query(
-    `SELECT b.id, b.client_id, b.provider_id, b.service, b.date::text AS date,
-      left(b.time::text, 5) AS time, b.notes, b.status, b.zyra_reference,
-      b.booking_starts_at::text, b.booking_timezone, b.updated_at::text AS version, c.name, c.phone, p.name AS provider
-      FROM bookings b JOIN clients c ON c.id = b.client_id AND c.business_id = b.business_id
-      LEFT JOIN providers p ON p.id = b.provider_id AND p.business_id = b.business_id
-      WHERE b.business_id = $1 AND b.zyra_reference = $2`,
-    [business.id, reference]
-  );
-  return row;
-}
-
 function describe(draft, business) {
   const date = formatCustomerDate(draft.date, business.locale);
   return `${draft.service}${draft.provider ? " with " + draft.provider : ""} on ${date} at ${formatTimeForHumans(draft.time)} (${draft.booking_timezone || business.timezone})`;
-}
-
-function priceOf(service, business) {
-  if (service?.price_cents == null || !Number.isSafeInteger(Number(service.price_cents)) ||
-      Number(service.price_cents) < 0 || !Number.isInteger(Number(service.duration_minutes)) ||
-      Number(service.duration_minutes) <= 0 || Number(service.duration_minutes) > 1440 ||
-      !/^[A-Z]{3}$/.test(business.booking_currency || "")) return null;
-  const formatter = new Intl.NumberFormat(business.locale, {
-    style: "currency", currency: business.booking_currency, currencyDisplay: "code",
-    minimumFractionDigits: 2, maximumFractionDigits: 2,
-  });
-  return formatter.format(Number(service.price_cents) / 100);
-}
-
-function quote(draft, business, service, provider, previous) {
-  return {
-    ...draft,
-    provider: provider.name,
-    providerId: provider.id,
-    serviceId: service.id,
-    duration: Number(service.duration_minutes),
-    price: priceOf(service, business),
-    timezone: business.timezone,
-    previous,
-  };
 }
 
 function reply(text) {
@@ -109,29 +57,11 @@ function showQuote(state, details, business) {
     ? `Move your appointment from ${describe(details.previous, business)} to`
     : "Book";
   const contact = `${details.name}, ${details.phone}`;
-  const notes = details.notes ? ` Notes: ${details.notes}.` : "";
+  const notes = details.notes ? ` Notes: ${details.notes}${/[.!?]$/.test(details.notes) ? "" : "."}` : "";
   return {
     reply: `${verb} ${describe(details, business)} for ${contact}. Duration: ${details.duration} minutes. Price: ${details.price}.${notes} Reply “confirm” to proceed.`,
     confirmationToken,
   };
-}
-
-async function checkAvailability(db, business, draft, catalog, identity, previous, now) {
-  const service = unique(catalog.services, draft.service);
-  if (!priceOf(service, business)) return { error: "That service is unavailable for online booking. Please choose another service." };
-  const eligible = catalog.providers.filter((provider) => provider.services.includes(service.name));
-  const providers = draft.provider ? eligible.filter(({ name }) => folded(name) === folded(draft.provider)) : eligible;
-  if (!providers.length) {
-    const choices = eligible.map(({ name }) => name).join(", ");
-    return { error: choices
-      ? `That provider doesn't offer ${service.name}. You can choose ${choices}, or ask for any provider.`
-      : "There are no available providers for that service." };
-  }
-  if (draft.provider && providers.length !== 1) return { error: "Please choose any provider. That name matches multiple providers." };
-  const available = await calendar(db, {
-    business, service, date: draft.date, providers, clientId: identity.clientId, excludeId: previous?.id, now,
-  });
-  return { available, service };
 }
 
 function slotUnavailable(state, available, requested) {
@@ -141,7 +71,7 @@ function slotUnavailable(state, available, requested) {
   return reply(`That time is unavailable. Available times include ${suggestions.map(({ time, provider }) => `${formatTimeForHumans(time)} with ${provider.name}`).join(", ")}. Which time would you like?`);
 }
 
-async function commit(db, business, state, token, now, message) {
+async function commit(db, business, slug, state, token, clock, message) {
   const requestedAction = /\bcancellation\b/i.test(message) ? "cancel"
     : /\breschedule\b/i.test(message) ? "reschedule"
       : /\bbooking\b/i.test(message) ? "book" : null;
@@ -162,77 +92,39 @@ async function commit(db, business, state, token, now, message) {
     return { ...reply("That confirmation names a different action. Check the summary and reply “confirm” to proceed."), httpStatus: 409 };
   }
   delete state.pending;
-  const previous = await getAppointment(db, business, details.reference);
-  if (details.previous && (!previous || !isDeepStrictEqual(previous, details.previous) || !futureAppointment(previous, business.timezone, now))) {
-    delete state.draft;
-    return reply("The original appointment has changed. Please start again with its booking reference.");
+  const result = await commitBookingChange(db, { id: business.id, slug }, details, clock, pending.until);
+  switch (result.kind) {
+    case "expired":
+      return reply("Please use the latest booking summary to confirm, or tell me the details you’d like to book.");
+    case "missing-business":
+      return { ...reply("I couldn’t find this business."), httpStatus: 404 };
+    case "appointment-changed":
+      delete state.draft;
+      return reply("The original appointment has changed. Please start again with its booking reference.");
+    case "identity-conflict":
+      return reply("Please contact the business to verify your customer details.");
+    case "unavailable":
+      return reply(result.error);
+    case "slot-conflict":
+      return slotUnavailable(state, result.available, details.time);
+    case "quote-changed":
+      return showQuote(state, result.details, result.business);
+    case "saved":
+      break;
+    default:
+      throw new Error("Unexpected booking mutation result");
   }
-  let reference = details.reference;
-  let result;
-  if (details.action === "cancel") {
-    result = await db.query(
-      `UPDATE bookings SET status = 'cancelled', updated_at = clock_timestamp()
-       WHERE business_id = $1 AND id = $2 AND client_id = $3 AND lower(trim(coalesce(status::text, 'booked'))) NOT IN ('cancelled', 'canceled')
-       RETURNING id`,
-      [business.id, previous.id, previous.client_id]
-    );
-  } else {
-    const identity = previous ? { clientId: previous.client_id } : await findClient(db, business, details);
-    if (identity.ambiguous) return reply("Please contact the business to verify your customer details.");
-    // Preserve the exact provider shown in the quote even when the draft allowed any provider.
-    const { available, service, error } = await checkAvailability(db, business, details, await loadCatalog(db, business.id), identity, previous, now);
-    if (error) return reply(error);
-    const provider = available(details.time)[0];
-    if (!provider || String(provider.id) !== String(details.providerId)) {
-      return slotUnavailable(state, available, details.time);
-    }
-    const refreshed = quote(details, business, service, provider, previous);
-    if (details.serviceId !== refreshed.serviceId || details.price !== refreshed.price ||
-        details.duration !== refreshed.duration || details.timezone !== refreshed.timezone) {
-      return showQuote(state, refreshed, business);
-    }
-    let clientId = identity.clientId;
-    if (!clientId) {
-      const { rows: [client] } = await db.query(
-        "INSERT INTO clients (business_id, name, phone, notes) VALUES ($1, $2, $3, '') ON CONFLICT DO NOTHING RETURNING id",
-        [business.id, details.name, details.phone]
-      );
-      if (!client) return reply("Please contact the business to verify your customer details.");
-      clientId = client.id;
-    }
-    const values = [business.id, clientId, provider.id, service.name, details.date, details.time, details.notes, details.duration, Number(service.price_cents), business.booking_currency, ...available.interval(details.time), business.timezone];
-    if (previous) {
-      result = await db.query(
-        `UPDATE bookings SET provider_id = $3, service = $4, date = $5, time = $6,
-           notes = $7, booking_duration_minutes = $8, booking_price_cents = $9,
-           booking_price_currency = $10, booking_starts_at = $11, booking_ends_at = $12,
-           booking_timezone = $13, updated_at = clock_timestamp()
-         WHERE business_id = $1 AND client_id = $2 AND id = $14 AND lower(trim(coalesce(status::text, 'booked'))) NOT IN ('cancelled', 'canceled')
-         RETURNING id`,
-        [...values, previous.id]
-      );
-    } else {
-      reference = randomUUID();
-      result = await db.query(
-        `INSERT INTO bookings (business_id, client_id, provider_id, service, date, time, notes,
-           booking_duration_minutes, booking_price_cents, booking_price_currency, booking_starts_at, booking_ends_at,
-           booking_timezone, zyra_reference, status)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, 'booked') RETURNING id`,
-        [...values, reference]
-      );
-    }
-  }
-  if (result.rowCount !== 1) throw new Error("Expected one booking write");
+  const { reference, business: confirmedBusiness } = result;
   const response = details.action === "cancel"
     ? "Your appointment has been cancelled."
-    : `Your appointment is ${previous ? "rescheduled" : "booked"} for ${describe(details, business)} under ${details.name}. Your booking reference is ${reference}. Keep it private and use it to manage this booking.`;
+    : `Your appointment is ${details.action === "reschedule" ? "rescheduled" : "booked"} for ${describe(details, confirmedBusiness)} under ${details.name}. Your booking reference is ${reference}. Keep it private and use it to manage this booking.`;
   if (details.action === "book" && state.lastReference && state.lastReference !== reference) {
     state.multipleBookings = true;
   }
   if (details.action !== "cancel") state.lastReference = reference;
   state.completed = {
     token, action: details.action, reference, reply: response,
-    appointment: await getAppointment(db, business, reference),
+    appointment: await getAppointment(db, confirmedBusiness, reference),
   };
   delete state.draft;
   const outcome = reply(response);
@@ -307,8 +199,9 @@ function updateDraft(draft, message, extracted, catalog, business, now) {
   else if (clean(extracted.name)) delete draft.name;
 }
 
-async function processTurn(db, business, state, message, token, interpret, now) {
-  if (confirmation.test(message)) return commit(db, business, state, token, now, message);
+async function processTurn(db, business, slug, state, message, token, interpret, clock) {
+  if (confirmation.test(message)) return commit(db, business, slug, state, token, clock, message);
+  const now = clock();
   delete state.pending;
   if (decline.test(message)) {
     delete state.draft;
@@ -469,9 +362,7 @@ export function createBookingChat({ pool, interpret, notify, clock = Date.now })
       await db.query("SET LOCAL DateStyle = 'ISO, YMD'");
       await db.query("SET LOCAL TIME ZONE 'UTC'");
       // Same-session turns are ordered across workers. Only confirmation turns lock the business.
-      const fields = "id, name, timezone, locale, booking_hours, booking_currency";
-      const lookup = await db.query(`SELECT ${fields} FROM businesses WHERE slug = $1`, [slug]);
-      let business = lookup.rows[0];
+      const business = await loadBookingBusiness(db, slug);
       if (!business) {
         await db.query("ROLLBACK");
         return res.status(404).json(reply("I couldn’t find this business."));
@@ -489,20 +380,7 @@ export function createBookingChat({ pool, interpret, notify, clock = Date.now })
       const state = session.state.businessId === String(business.id)
         ? session.state : { businessId: String(business.id) };
       const token = clean(req.body.confirmationToken);
-      if (confirmation.test(message) && token && token === state.pending?.token && state.pending.until > Date.now()) {
-        const locked = await db.query(
-          `SELECT ${fields} FROM businesses WHERE id = $1 AND slug = $2 FOR UPDATE`,
-          [business.id, slug]
-        );
-        if (!locked.rows[0]) {
-          await db.query("ROLLBACK");
-          return res.status(404).json(reply("I couldn’t find this business."));
-        }
-        business = locked.rows[0];
-      }
-      business.timezone ||= "Europe/London";
-      business.locale ||= "en-GB";
-      outcome = await processTurn(db, business, state, message, token, interpret, clock());
+      outcome = await processTurn(db, business, slug, state, message, token, interpret, clock);
       await db.query(
         `UPDATE zyra_chat_sessions SET state = $3, expires_at = clock_timestamp() + interval '30 minutes'
          WHERE business_slug = $1 AND session_id = $2`,

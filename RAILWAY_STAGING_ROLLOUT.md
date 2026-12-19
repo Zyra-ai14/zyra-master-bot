@@ -162,3 +162,13 @@ The operator removed staging deployment `0e2f9ba7` (commit `2912320`) and verifi
 - [ ] Inventory all calendar writers and verify they use the same transaction and availability rules.
 - [ ] Keep session credentials and booking references out of logs, transcripts, notification payloads and screenshots. Verify retention and revocation.
 - [ ] Before enabling the owner dashboard, verify trusted owner provisioning, tenant scope, revocation, expiry cleanup, and denial of unauthorized reads.
+
+
+### Owner pilot evidence and launch decision
+
+- [x] Staging owner schema, synthetic memberships and opt-in deployment verified for `79eb5f2`.
+- [x] Live internal regression passed at 18:11 on 19 December 2026. It verified anonymous and cross-site denial, owner/staff sign-in, cookie flags, one-time code rejection, business isolation, provider and calendar accuracy, owner-only contact permissions, and logout invalidation.
+- [ ] Configure and verify the trusted PostgreSQL CA and hostname. The live pilot used encrypted private PostgreSQL transport, and certificate verification remains pending.
+- [ ] Before enabling calendar edits, verify authenticated owner authorization under the business lock, transactional audit records, stale-version rejection, and a chat/owner booking race through the shared mutation code.
+
+The read-only synthetic pilot acceptance is complete. All unchecked mandatory public-release gates above remain open.

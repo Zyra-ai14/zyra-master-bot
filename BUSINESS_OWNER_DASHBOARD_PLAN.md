@@ -73,7 +73,7 @@ The staging operator reported the database preflight as `railway | public | 18.7
 
 ## Live staging evidence and internal regression workflow
 
-On the deployed staging revision `79eb5f2`, the operator verified anonymous API denial, owner sign-in and business-list scope, cross-business calendar denial, calendar accuracy on both cancelled fixtures, provider filtering, and owner contact reveal and clearing. Staff signed in and could open appointment details. Staff saw no customer name, phone number or contact button. The direct live staff contact endpoint is still to be verified.
+On the deployed staging revision `79eb5f2`, the operator verified anonymous API denial, owner sign-in and business-list scope, cross-business calendar denial, calendar accuracy on both cancelled fixtures, provider filtering, and owner contact reveal and clearing. Staff signed in and could open appointment details. Staff saw no customer name, phone number or contact button. The direct staff contact endpoint was verified during the live regression on 19 December 2026.
 
 The operator successfully issued staging login codes over Railway SSH through `reliable-patience` and the private `Postgres-iCy9` network. In this deployment, put `/mise/installs/node/26.14.0/bin` on PATH in the SSH shell. Use the existing private service connection. The public TCP proxy remains a fallback only with certificate and hostname verification, scoped credentials, and approved exposure. No new service, public proxy, or plan change was introduced. The workflow uses the existing service and private network. Railway billing was not independently inspected.
 
@@ -81,4 +81,17 @@ The [internal staging runner](scripts/staging-owner-regression.js) checks the Ra
 
 Paste the generated shell block in an SSH session to the staging backend from the application directory. It works against `79eb5f2` without redeploying. Run once and capture only PASS lines or the redacted failure. With `STAGING_DATABASE_CA` configured, the runner verifies the database certificate and hostname. Otherwise it requires encrypted TLS on the exact private target. Verified TLS remains mandatory before public launch.
 
-The full 40-test suite passed on local PostgreSQL 18.7, including an integration run of the same regression function, direct server-side staff contact denial and credential cleanup. Live invocation requires the staging SSH operator. The dashboard work and [mandatory public launch checklist](RAILWAY_STAGING_ROLLOUT.md) remain separate from this one-off test.
+The full 40-test suite passed on local PostgreSQL 18.7, including an integration run of the same regression function, direct server-side staff contact denial and credential cleanup. The staging operator subsequently ran the same checks over Railway SSH. The dashboard work and [mandatory public launch checklist](RAILWAY_STAGING_ROLLOUT.md) remain separate from this one-off test.
+
+
+## Live pilot acceptance and next phase
+
+At 18:11 on 19 December 2026, the staging operator ran the internal suite against Railway revision `79eb5f2`. All four groups passed: anonymous and cross-site denial, owner/staff sign-in, cookie flags and code replay. Business isolation, provider filtering, time zone, duration, price and cancelled visibility also passed. Owner contact access, direct server-side staff denial and cross-tenant contact denial passed. Logout invalidated both sessions.
+
+The private PostgreSQL connection used TLS. Certificate and hostname verification remain pending on the mandatory public-release checklist. Owner pilot acceptance covers the synthetic staging fixture. Broader launch still requires trusted provisioning, expiry and revocation checks, and the other public-release controls.
+
+The first development change after acceptance moves the booking write path into [booking-mutations.js](booking-mutations.js). Chat still checks the confirmation token and owns the surrounding session transaction. The shared code locks the current business, checks the quote deadline again after the lock wait, verifies the target appointment and available interval, and writes the booking. It returns typed outcomes so both chat and a future calendar UI can handle stale data and conflicts consistently. The owner calendar remains read-only.
+
+The next owner write increment is a confirmed reschedule and cancellation workflow. Before exposing it, enforce a live owner membership check under the write lock, require an expected appointment version, persist actor and action in a transactionally written audit record, and test conflicting owner and chat writes against the same slot. Legacy records without valid snapshots or contact data remain staff-review cases. Stage the new mutation workflow separately from the accepted read-only pilot.
+
+Local regression passed all 41 tests on disposable PostgreSQL 18.7, including a shared mutation that waits for a business lock until its quote expires and then leaves the calendar unchanged. Quote rendering also avoids adding a second full stop to a note that already ends in punctuation. The follow-up remains local.

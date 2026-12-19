@@ -5,6 +5,7 @@ import { once } from "node:events";
 import { test, before, after, beforeEach } from "node:test";
 import pg from "pg";
 import { createApp } from "../index.js";
+import { commitBookingChange } from "../booking-mutations.js";
 import { runOwnerRegression } from "../scripts/staging-owner-regression.js";
 import { expireOwnerAccess, issueOwnerCode, ownerTokenDigest, revokeOwnerAccess } from "../owner-access.js";
 
@@ -547,12 +548,12 @@ integration("keeps explicit booking instructions and excludes standalone timezon
   const bookingRequest = request({ provider: "Alex" });
   const timezoneOnly = await chat.say(bookingRequest + "; notes=New York time.");
   assert.doesNotMatch(timezoneOnly.reply, /Notes:/);
-  const actual = await chat.say("notes=Please use the side door");
-  assert.match(actual.reply, /Notes: Please use the side door/);
+  const actual = await chat.say("notes=Please use the side door.");
+  assert.match(actual.reply, /Notes: Please use the side door\. Reply/);
   const followup = await chat.say("notes=New York time");
   assert.match(followup.reply, /Notes: Please use the side door/);
   reference(await chat.say("confirm"));
-  assert.equal((await records())[0].notes, "Please use the side door");
+  assert.equal((await records())[0].notes, "Please use the side door.");
 });
 
 integration("rejects an invalid confirmation even while the business row is locked", async () => {
@@ -741,5 +742,34 @@ integration("staging owner runner verifies real permissions and cleans only its 
   } finally {
     await new Promise((resolve) => owner.close(resolve));
     await pool.query("DROP TABLE owner_sessions, owner_login_codes, owner_memberships, owner_accounts");
+  }
+});
+
+
+integration("a shared booking mutation makes no write if its quote expires during the lock wait", async () => {
+  const chat = session();
+  assert.ok((await chat.say(request())).confirmationToken);
+  const { rows: [{ details }] } = await pool.query(
+    "SELECT state->'pending'->'details' AS details FROM zyra_chat_sessions WHERE session_id = $1", [chat.id]
+  );
+  const first = await pool.connect();
+  const second = await secondPool.connect();
+  try {
+    await first.query("BEGIN");
+    await first.query("SELECT id FROM businesses WHERE id = 1 FOR UPDATE");
+    await second.query("BEGIN");
+    const expiresAt = Date.now() + 200;
+    const mutation = commitBookingChange(second, { id: 1, slug: "demo" }, details, () => now, expiresAt);
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    await first.query("COMMIT");
+    assert.deepEqual(await mutation, { kind: "expired" });
+    await second.query("COMMIT");
+    assert.deepEqual(await records(), []);
+    assert.deepEqual(await records("clients"), []);
+  } finally {
+    await first.query("ROLLBACK");
+    await second.query("ROLLBACK");
+    first.release();
+    second.release();
   }
 });
