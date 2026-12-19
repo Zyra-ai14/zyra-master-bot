@@ -577,12 +577,14 @@ integration("rejects an invalid confirmation even while the business row is lock
 integration("owner calendar requires a single-use login and live tenant membership", async () => {
   await pool.query(await readFile(new URL("../db/owner-calendar.sql", import.meta.url), "utf8"));
   await pool.query(`
-    INSERT INTO owner_accounts (label) VALUES ('Synthetic operator');
-    INSERT INTO owner_memberships VALUES (1, 1, 'owner');
-    INSERT INTO bookings (business_id, provider_id, service, date, time, status)
-      VALUES (1, 1, 'Legacy visit', '${monday}', '09:00', 'booked'),
-             (2, 3, 'Other tenant', '${monday}', '09:00', 'booked'),
-             (1, 1, 'Cancelled visit', '${monday}', '16:00', 'cancelled');
+    INSERT INTO owner_accounts (label) VALUES ('Synthetic operator'), ('Synthetic staff');
+    INSERT INTO owner_memberships VALUES (1, 1, 'owner'), (2, 1, 'staff');
+    INSERT INTO clients (business_id, name, phone)
+      VALUES (1, 'Synthetic customer', '07700900123'), (2, 'Other customer', '07700900124');
+    INSERT INTO bookings (business_id, provider_id, client_id, service, date, time, status)
+      VALUES (1, 1, 1, 'Legacy visit', '${monday}', '09:00', 'booked'),
+             (2, 3, 2, 'Other tenant', '${monday}', '09:00', 'booked'),
+             (1, 1, 2, 'Cancelled visit', '${monday}', '16:00', 'cancelled');
     INSERT INTO bookings (business_id, provider_id, service, date, time, status,
                           booking_starts_at, booking_ends_at, booking_timezone)
       VALUES (1, 1, 'Overnight visit', '2027-01-03', '23:30', 'booked',
@@ -595,9 +597,9 @@ integration("owner calendar requires a single-use login and live tenant membersh
   await once(owner, "listening");
   const url = `http://127.0.0.1:${owner.address().port}/owner/api`;
   const bounds = `?start=${monday}&end=${tuesday}`;
-  const login = (site) => fetch(url + "/session", {
+  const login = (site, loginCode = code) => fetch(url + "/session", {
     method: "POST", headers: { "Content-Type": "application/json", "Sec-Fetch-Site": site },
-    body: JSON.stringify({ code }),
+    body: JSON.stringify({ code: loginCode }),
   });
   try {
     assert.equal((await fetch(url + "/businesses")).status, 401);
@@ -623,6 +625,21 @@ integration("owner calendar requires a single-use login and live tenant membersh
     assert.deepEqual(filtered.bookings, []);
     const cancelled = await (await getOwner("/businesses/demo/calendar" + bounds + "&cancelled=true")).json();
     assert.equal(cancelled.bookings.length, 3);
+    const contactPath = "/businesses/demo/bookings/1/contact";
+    assert.equal((await fetch(url + contactPath)).status, 401);
+    const contactResponse = await getOwner(contactPath);
+    assert.equal(contactResponse.headers.get("cache-control"), "no-store");
+    assert.deepEqual(await contactResponse.json(), { name: "Synthetic customer", phone: "07700900123" });
+    assert.equal((await getOwner("/businesses/demo/bookings/2/contact")).status, 404);
+    assert.equal((await getOwner("/businesses/other/bookings/2/contact")).status, 404);
+    assert.deepEqual(await (await getOwner("/businesses/demo/bookings/3/contact")).json(),
+      { name: null, phone: null });
+    const staffLogin = await login("same-origin", await issueOwnerCode(pool, 2));
+    const staffHeaders = { Cookie: staffLogin.headers.get("set-cookie").split(";")[0] };
+    assert.equal((await fetch(url + "/businesses/demo/calendar" + bounds, { headers: staffHeaders })).status, 200);
+    assert.equal((await fetch(url + contactPath, { headers: staffHeaders })).status, 404);
+    await pool.query("UPDATE owner_memberships SET role = 'staff' WHERE account_id = 1");
+    assert.equal((await getOwner(contactPath)).status, 404);
     await pool.query("DELETE FROM owner_memberships WHERE account_id = 1");
     assert.equal((await getOwner("/businesses/demo/calendar" + bounds)).status, 404);
     const logout = await fetch(url + "/session", { method: "DELETE", headers: { ...headers, "Sec-Fetch-Site": "same-origin" } });

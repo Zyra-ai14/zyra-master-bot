@@ -129,6 +129,25 @@ export function ownerCalendar(pool) {
     } catch (error) { next(error); }
   });
 
+  api.get("/businesses/:slug/bookings/:bookingId/contact", async (req, res, next) => {
+    try {
+      const { slug, bookingId } = req.params;
+      if (!/^[1-9][0-9]{0,9}$/.test(bookingId) || Number(bookingId) > 2147483647) return res.sendStatus(400);
+      const { rows: [contact] } = await pool.query(
+        `SELECT c.name, c.phone
+         FROM owner_sessions s
+         JOIN owner_memberships m ON m.account_id = s.account_id AND m.role = 'owner'
+         JOIN businesses t ON t.id = m.business_id
+         JOIN bookings b ON b.business_id = t.id AND b.id = $3
+         LEFT JOIN clients c ON c.id = b.client_id AND c.business_id = t.id
+         WHERE s.token_digest = $1 AND s.expires_at > clock_timestamp() AND t.slug = $2`,
+        [sessionDigest(req), slug, bookingId]
+      );
+      if (!contact) return res.sendStatus(404);
+      res.json(contact);
+    } catch (error) { next(error); }
+  });
+
   api.use((error, _req, res, _next) => {
     console.error("Owner calendar request failed", error?.code || "internal");
     res.sendStatus(500);

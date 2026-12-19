@@ -33,6 +33,15 @@
       </div>
       <div id="calendar" aria-label="Appointments"></div>
     </section>
+    <dialog id="appointment" aria-labelledby="appointment-title">
+      <form method="dialog" class="dialog-heading">
+        <h2 id="appointment-title"></h2>
+        <button aria-label="Close appointment">Close</button>
+      </form>
+      <dl id="appointment-details"></dl>
+      <button id="show-contact" type="button" hidden>Show customer contact</button>
+      <p id="appointment-contact" role="status" aria-live="polite"></p>
+    </dialog>
     <p id="status" role="status" aria-live="polite">Loading…</p>
   </main>
 </body>

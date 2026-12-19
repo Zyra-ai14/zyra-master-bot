@@ -152,7 +152,7 @@ The operator removed staging deployment `0e2f9ba7` (commit `2912320`) and verifi
 - [x] Verify alternative spacing with a synthetic conflict. Keep the earliest available slot and verify that displayed alternatives are at least 15 minutes apart. No alternatives were confirmed.
 - [ ] Confirm remaining operational controls before public launch, including request limits, model spend controls, verified database TLS, and a fresh backup and legacy data review for the intended environment. Any production access or release requires separate authorization.
 
-- [ ] Cancel the temporary staging booking used for the spacing test and verify the stored status.
+- [x] Cancel the temporary staging booking used for the spacing test and verify the stored status and slot release. The tenant-scoped Beekeeper query returned `true | 1 | 1 | 0 | 0` for fixture, matching rows, cancelled row, active overlaps and active legacy rows.
 
 ### Mandatory public-release security gates
 
