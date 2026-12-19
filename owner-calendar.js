@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { ownerTokenDigest, ownerTokenShape } from "./owner-access.js";
+import { registerOwnerIdentity } from "./owner-oidc.js";
 import { Router } from "express";
 import { registerOwnerBookingChanges } from "./owner-booking-changes.js";
 import { validDate } from "./booking-calendar.js";
@@ -7,6 +8,7 @@ import { validDate } from "./booking-calendar.js";
 const cookieName = "__Host-zyra-owner";
 const cookieOptions = { httpOnly: true, secure: true, sameSite: "strict", path: "/" };
 const dayMs = 86400000;
+const setSessionCookie = (res, token) => res.cookie(cookieName, token, { ...cookieOptions, maxAge: 8 * 60 * 60 * 1000 });
 
 function sessionDigest(req) {
   const value = req.headers.cookie?.split(";").map((part) => part.trim())
@@ -20,15 +22,21 @@ function sameOrigin(req, res, next) {
   next();
 }
 
-export function ownerCalendar(pool, { bookingChanges = false, clock = Date.now } = {}) {
+export function ownerCalendar(pool, {
+  bookingChanges = false, clock = Date.now, identityProvider, loginCodes = !identityProvider,
+} = {}) {
   const api = Router();
   api.use((_req, res, next) => {
     res.set("Cache-Control", "no-store");
     next();
   });
 
+  api.get("/auth/options", (_req, res) => res.json({ managed: Boolean(identityProvider), loginCodes }));
+  if (identityProvider) registerOwnerIdentity(api, { pool, identityProvider, sameOrigin, setSessionCookie });
+
   api.post("/session", sameOrigin, async (req, res, next) => {
     try {
+      if (!loginCodes) return res.sendStatus(404);
       const code = req.body?.code;
       if (typeof code !== "string" || !ownerTokenShape.test(code)) return res.sendStatus(401);
       const token = randomBytes(32).toString("base64url");
@@ -47,7 +55,7 @@ export function ownerCalendar(pool, { bookingChanges = false, clock = Date.now }
         [ownerTokenDigest(code), ownerTokenDigest(token)]
       );
       if (!rowCount) return res.sendStatus(401);
-      res.cookie(cookieName, token, { ...cookieOptions, maxAge: 8 * 60 * 60 * 1000 }).sendStatus(204);
+      setSessionCookie(res, token).sendStatus(204);
     } catch (error) { next(error); }
   });
 

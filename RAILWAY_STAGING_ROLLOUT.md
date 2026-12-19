@@ -169,7 +169,7 @@ The operator removed staging deployment `0e2f9ba7` (commit `2912320`) and verifi
 - [x] Staging owner schema, synthetic memberships and opt-in deployment verified for `79eb5f2`.
 - [x] Live internal regression passed at 18:11 on 19 December 2026. It verified anonymous and cross-site denial, owner/staff sign-in, cookie flags, one-time code rejection, business isolation, provider and calendar accuracy, owner-only contact permissions, and logout invalidation.
 - [ ] Configure and verify the trusted PostgreSQL CA and hostname. The live pilot used encrypted private PostgreSQL transport, and certificate verification remains pending.
-- [ ] Before enabling calendar edits, verify authenticated owner authorization under the business lock, transactional audit records, stale-version rejection, and a chat/owner booking race through the shared mutation code.
+- [x] Verified the synthetic staging calendar edit controls. Owner authorization under the business lock, transactional audit records, stale previews, and chat-versus-owner contention passed automated tests and live staging acceptance.
 
 The read-only synthetic pilot acceptance is complete. All unchecked mandatory public-release gates above remain open.
 
@@ -180,6 +180,15 @@ The read-only synthetic pilot acceptance is complete. All unchecked mandatory pu
 - [x] Mobile Chromium verified review, explicit confirmation and calendar refresh with mocked responses.
 - [x] Verified Railway staging revision `238e0d8` active with the edit flag unset.
 - [x] Applied the additive staging owner edit migration at 18:52. The guarded command verified two tables and three valid indexes, with edits disabled.
-- [ ] Enable owner edits for the synthetic staging pilot and verify live owner, staff, cross-tenant, audit and chat regression cases.
+- [x] Live owner edits acceptance passed at 19:23 on 19 December 2026 on staging revision `7f0cc24`. All four groups passed, including fixture and credential cleanup.
 
 Public release remains gated on the mandatory controls above, including database certificate verification.
+
+
+### Managed owner sign-in checklist
+
+- [x] Local tests verify signed ID tokens, PKCE S256, nonce, state, one-time callback use and explicit issuer/subject membership.
+- [ ] Select and configure the organisation identity provider on staging. Verify the exact issuer, callback origin and client settings.
+- [ ] Apply the managed identity migration and link only synthetic accounts by verified issuer and subject.
+- [ ] Run live staging checks for sign-in, tenant access, staff permissions, logout and unlink revocation. Verify the pilot login-code policy for the managed environment.
+- [ ] Verify production launch requirements independently. In particular, PostgreSQL certificate and hostname verification remain mandatory and open.

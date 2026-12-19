@@ -120,7 +120,7 @@ Automated live owner edit acceptance with synthetic fixtures is prepared. The st
 
 The [owner edit runner](scripts/staging-owner-edits-regression.js) executes from the Railway staging backend over its private connection. It requires both feature flags, an empty synthetic provider day, and no booking notification endpoint. It obtains fresh owner and staff sessions, confirms the intended chat quote only after comparing it with the stored pending details, and races a second chat confirmation against the owner move. It verifies exactly one winner, retries, stale preview denial, rescheduling, cancellation, slot release and before/after audit fields. It cancels only synthetic bookings identifiable by the generated contacts and removes only its credentials and chat sessions. Synthetic client rows and cancelled booking/audit history preserve the test evidence. If cleanup reports an error, use the reported booking ID to check the synthetic tenant before retrying.
 
-Once the runner revision is active with edits disabled, enable `OWNER_BOOKING_CHANGES_ENABLED=true` in the staging backend. Run the command below in the active staging SSH shell, with no secrets in the output. If it fails, leave or return the edit flag to disabled and investigate the first reported failure.
+For a fresh staging rollout, once the runner revision is active with edits disabled, enable `OWNER_BOOKING_CHANGES_ENABLED=true` in the staging backend. Run the command below in the active staging SSH shell, with no secrets in the output. If it fails, leave or return the edit flag to disabled and investigate the first reported failure.
 
 ```sh
 export PATH="/mise/installs/node/26.14.0/bin:$PATH"
@@ -128,3 +128,34 @@ node scripts/staging-owner-edits-regression.js
 ```
 
 PostgreSQL certificate verification remains a mandatory launch item. The runner requires encrypted private PostgreSQL transport and verifies the server certificate when a trusted `STAGING_DATABASE_CA` is provided.
+
+
+## Owner edit live acceptance and managed identity increment
+
+At 19:23 on 19 December 2026, the staging operator ran the automated owner-edit regression on Railway revision `7f0cc24`. All four groups passed. The API denied anonymous, cross-site, staff and cross-tenant edits and did not write on preview. One booking won the chat-versus-owner race. Rescheduling preserved the booking ID, stale previews were rejected, confirmation was idempotent, and cancellation released the slot. Audit rows matched both changes. The runner cancelled its synthetic bookings and removed its temporary credentials.
+
+The next development increment implements provider-configurable OpenID Connect for owner and staff sign-in using the maintained `openid-client` library. The HTTPS issuer and callback origin are configured server-side. The flow requires PKCE S256, nonce, signed ID tokens and a one-use state bound to an HTTP-only cookie. It resolves the exact issuer and subject to an existing account and checks current business memberships. It does not create accounts from ID token email claims. Unlinking an identity revokes sessions established through it. ID and access tokens remain server-side during the callback and are neither persisted nor passed to the browser.
+
+### Staging setup after provider selection
+
+Use a confidential application registration with authorization code flow, PKCE S256 and `client_secret_basic`. Register the exact staging callback at `https://reliable-patience-staging.up.railway.app/owner/api/auth/oidc/callback`. Apply the [managed identity migration](db/owner-managed-identity.sql) with the feature disabled. Explicitly link each verified synthetic subject and issuer to its already-provisioned account. Existing memberships continue to define its role and tenant. Keep the secret in Railway.
+
+| Setting | Purpose |
+| --- | --- |
+| `OWNER_OIDC_ENABLED=true` | Activate managed sign-in after schema and provider setup. |
+| `OWNER_OIDC_ISSUER` | Exact HTTPS issuer identifier from the provider. |
+| `OWNER_OIDC_ORIGIN` | Canonical HTTPS staging origin used to form the callback URL. |
+| `OWNER_OIDC_CLIENT_ID` | Staging application ID. |
+| `OWNER_OIDC_CLIENT_SECRET` | Staging application secret stored in Railway. |
+| `OWNER_LOGIN_CODES_ENABLED` | Optional explicit override. Pilot codes are disabled by default when managed sign-in is requested. |
+
+Link records through a trusted database operator. Use the provider's verified immutable `sub` value and exact issuer as returned in verified tokens. Deleting a link cascades to its sessions. Removing a membership independently denies access to that business.
+
+```sql
+INSERT INTO public.owner_identities (account_id, issuer, subject)
+VALUES (YOUR_SYNTHETIC_ACCOUNT_ID, 'YOUR_VERIFIED_ISSUER', 'YOUR_VERIFIED_SUBJECT');
+```
+
+If discovery or schema setup fails, leave managed sign-in disabled and retain the established staging access policy. Live provider compatibility and staging configuration remain unverified until the organisation chooses and registers an identity provider. Next, verify the two roles against the same staging calendar, including role revocation, logout, unlinked identities and existing edit permissions. Keep all [mandatory launch controls](RAILWAY_STAGING_ROLLOUT.md) open, including verified PostgreSQL certificate and hostname configuration.
+
+Local verification passed all 44 tests on PostgreSQL 18.7. The managed identity integration test used a signed test identity provider and covered signature and nonce rejection, PKCE, stale and replayed callbacks, unlinked and unassigned subjects, tenant isolation, and revocation on identity unlink. A Chromium smoke check verified that managed sign-in starts from the same origin and that pilot code entry is hidden when managed sign-in is selected. The production dependency audit reported no known vulnerabilities at the time of this check. The managed identity changes remain local.

@@ -5,6 +5,7 @@ import pg from "pg";
 import { fileURLToPath } from "node:url";
 import { resolve } from "node:path";
 import { expireOwnerAccess } from "./owner-access.js";
+import { createOwnerIdentityProvider, expireOwnerIdentityAttempts } from "./owner-oidc.js";
 import { ownerCalendar } from "./owner-calendar.js";
 import { createBookingChat } from "./booking-chat.js";
 
@@ -24,7 +25,10 @@ export function createApp(options) {
     res.set("Referrer-Policy", "no-referrer");
     next();
   });
-  if (options.ownerDashboard) app.use("/owner/api", ownerCalendar(options.pool, { bookingChanges: options.ownerBookingChanges, clock: options.clock }));
+  if (options.ownerDashboard) app.use("/owner/api", ownerCalendar(options.pool, {
+    bookingChanges: options.ownerBookingChanges, clock: options.clock,
+    identityProvider: options.ownerIdentityProvider, loginCodes: options.ownerLoginCodes,
+  }));
   const publicDir = fileURLToPath(new URL("./public/", import.meta.url));
   app.use(express.static(publicDir));
   app.use("/public", express.static(publicDir));
@@ -81,7 +85,27 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     }
     if (!ownerBookingChanges) console.error("Owner booking changes remain disabled.");
   }
-  createApp({ pool, interpret, notify, allowedOrigins, ownerDashboard, ownerBookingChanges }).listen(process.env.PORT || 3000);
+  let ownerIdentityProvider;
+  if (ownerDashboard && process.env.OWNER_OIDC_ENABLED === "true") {
+    try {
+      const { rows: [schema] } = await pool.query(
+        `SELECT to_regclass('owner_identities') IS NOT NULL
+            AND to_regclass('owner_oidc_attempts') IS NOT NULL
+            AND EXISTS (SELECT 1 FROM information_schema.columns
+                        WHERE table_schema = current_schema() AND table_name = 'owner_sessions'
+                          AND column_name = 'owner_identity_id') AS available`
+      );
+      if (schema.available) ownerIdentityProvider = createOwnerIdentityProvider(process.env);
+    } catch {
+      console.error("Could not configure managed owner sign-in.");
+    }
+    if (!ownerIdentityProvider) console.error("Managed owner sign-in remains disabled.");
+  }
+  const ownerLoginCodes = process.env.OWNER_LOGIN_CODES_ENABLED === undefined
+    ? process.env.OWNER_OIDC_ENABLED !== "true"
+    : process.env.OWNER_LOGIN_CODES_ENABLED === "true";
+  createApp({ pool, interpret, notify, allowedOrigins, ownerDashboard, ownerBookingChanges,
+    ownerIdentityProvider, ownerLoginCodes }).listen(process.env.PORT || 3000);
   setInterval(() => {
     pool.query(`WITH expired AS (
       SELECT business_slug, session_id FROM zyra_chat_sessions
@@ -90,6 +114,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     ) DELETE FROM zyra_chat_sessions AS sessions USING expired
     WHERE sessions.business_slug = expired.business_slug AND sessions.session_id = expired.session_id`)
       .catch(() => console.error("Expired chat session cleanup failed."));
+    if (ownerIdentityProvider) expireOwnerIdentityAttempts(pool).catch(() => console.error("Expired managed owner login cleanup failed."));
     if (ownerDashboard) expireOwnerAccess(pool).catch(() => console.error("Expired owner access cleanup failed."));
     if (ownerBookingChanges) {
       pool.query(`WITH expired AS (

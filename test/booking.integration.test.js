@@ -4,7 +4,9 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { test, before, after, beforeEach } from "node:test";
 import pg from "pg";
+import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { createApp } from "../index.js";
+import { createOwnerIdentityProvider, expireOwnerIdentityAttempts } from "../owner-oidc.js";
 import { commitBookingChange } from "../booking-mutations.js";
 import { runOwnerEditsRegression } from "../scripts/staging-owner-edits-regression.js";
 import { runOwnerRegression } from "../scripts/staging-owner-regression.js";
@@ -903,5 +905,118 @@ integration("staging edit runner exercises both channels and cancels only its fi
   } finally {
     await new Promise((resolve) => live.close(resolve));
     await pool.query("DROP TABLE owner_booking_audit, owner_booking_intents, owner_sessions, owner_login_codes, owner_memberships, owner_accounts");
+  }
+});
+
+integration("managed sign-in verifies PKCE, nonce and signature, then enforces linked tenant membership", async () => {
+  await pool.query(await readFile(new URL("../db/owner-calendar.sql", import.meta.url), "utf8"));
+  await pool.query(await readFile(new URL("../db/owner-managed-identity.sql", import.meta.url), "utf8"));
+  const issuer = "https://identity.example";
+  const relyingParty = "https://owners.example";
+  const clientId = "owner-fixture";
+  const { privateKey, publicKey } = await generateKeyPair("RS256");
+  const wrongSigner = (await generateKeyPair("RS256")).privateKey;
+  const key = { ...await exportJWK(publicKey), kid: "fixture-key", alg: "RS256" };
+  const redeemed = new Map();
+  let exchanges = 0;
+  await pool.query(`
+    INSERT INTO owner_accounts (label) VALUES ('Managed account'), ('Unassigned account');
+    INSERT INTO owner_memberships VALUES (1, 1, 'owner');
+    INSERT INTO owner_identities (account_id, issuer, subject)
+    VALUES (1, 'https://identity.example', 'linked-subject'),
+           (2, 'https://identity.example', 'no-membership');
+  `);
+  const identityProvider = createOwnerIdentityProvider({
+    OWNER_OIDC_ENABLED: "true", OWNER_OIDC_ISSUER: issuer, OWNER_OIDC_ORIGIN: relyingParty,
+    OWNER_OIDC_CLIENT_ID: clientId, OWNER_OIDC_CLIENT_SECRET: "fixture-secret",
+  }, async (url, options) => {
+    const path = new URL(url).pathname;
+    if (path === "/.well-known/openid-configuration") {
+      return Response.json({
+        issuer, authorization_endpoint: issuer + "/authorize", token_endpoint: issuer + "/token",
+        jwks_uri: issuer + "/keys", response_types_supported: ["code"], subject_types_supported: ["public"],
+        id_token_signing_alg_values_supported: ["RS256"], token_endpoint_auth_methods_supported: ["client_secret_basic"],
+        code_challenge_methods_supported: ["S256"],
+      });
+    }
+    if (path === "/keys") return Response.json({ keys: [key] });
+    assert.equal(path, "/token");
+    exchanges++;
+    const params = new URLSearchParams(options.body);
+    const scenario = redeemed.get(params.get("code"));
+    assert.ok(scenario);
+    const basic = new Headers(options.headers).get("authorization");
+    assert.ok(basic.startsWith("Basic "));
+    const credentials = Buffer.from(basic.slice(6), "base64").toString("utf8");
+    assert.deepEqual(credentials.split(":").map(decodeURIComponent), [clientId, "fixture-secret"]);
+    assert.equal(params.get("redirect_uri"), relyingParty + "/owner/api/auth/oidc/callback");
+    assert.equal(createHash("sha256").update(params.get("code_verifier")).digest("base64url"), scenario.challenge);
+    const idToken = await new SignJWT({ nonce: scenario.badNonce ? "wrong" : scenario.nonce, email: "same@example.test" })
+      .setProtectedHeader({ alg: "RS256", kid: key.kid }).setIssuer(issuer).setAudience(clientId)
+      .setIssuedAt().setExpirationTime("5 minutes").setSubject(scenario.subject)
+      .sign(scenario.badSignature ? wrongSigner : privateKey);
+    return Response.json({ access_token: "fixture-only", token_type: "Bearer", id_token: idToken });
+  });
+  const owner = createApp({ pool, interpret, ownerDashboard: true, ownerIdentityProvider: identityProvider })
+    .listen(0, "127.0.0.1");
+  await once(owner, "listening");
+  const root = `http://127.0.0.1:${owner.address().port}/owner/api`;
+  const call = (path, opts) => fetch(root + path, { ...opts, redirect: "manual" });
+
+  async function begin(scenario = {}) {
+    const start = await call("/auth/oidc/start", { method: "POST", headers: { "Sec-Fetch-Site": "same-origin" } });
+    assert.equal(start.status, 200);
+    const cookie = start.headers.get("set-cookie");
+    assert.match(cookie, /^__Host-zyra-oidc=.*HttpOnly.*Secure.*SameSite=Lax/);
+    const auth = new URL((await start.json()).authorizationUrl);
+    assert.equal(auth.origin, issuer);
+    assert.equal(auth.searchParams.get("response_type"), "code");
+    assert.equal(auth.searchParams.get("code_challenge_method"), "S256");
+    assert.equal(auth.searchParams.get("scope"), "openid");
+    const state = auth.searchParams.get("state");
+    const code = randomUUID();
+    redeemed.set(code, { subject: "linked-subject", ...scenario, nonce: auth.searchParams.get("nonce"),
+      challenge: auth.searchParams.get("code_challenge") });
+    return { path: `/auth/oidc/callback?code=${code}&state=${state}`, headers: { Cookie: cookie.split(";")[0] }, state };
+  }
+
+  try {
+    assert.deepEqual(await (await call("/auth/options")).json(), { managed: true, loginCodes: false });
+    assert.equal((await call("/session", { method: "POST", headers: { "Sec-Fetch-Site": "same-origin" } })).status, 404);
+    assert.equal((await call("/auth/oidc/start", { method: "POST", headers: { "Sec-Fetch-Site": "cross-site" } })).status, 403);
+
+    const attempt = await begin();
+    assert.equal((await call(attempt.path)).status, 400);
+    assert.equal((await call(attempt.path.replace(attempt.state, "incorrect"), { headers: attempt.headers })).status, 400);
+    assert.equal(exchanges, 0);
+    const [first, replay] = await Promise.all([call(attempt.path, { headers: attempt.headers }), call(attempt.path, { headers: attempt.headers })]);
+    assert.deepEqual([first.status, replay.status].sort(), [303, 400]);
+    assert.equal(exchanges, 1);
+    const accepted = first.status === 303 ? first : replay;
+    assert.equal(accepted.headers.get("location"), "/owner/");
+    const sessionCookie = accepted.headers.getSetCookie().find((cookie) => cookie.startsWith("__Host-zyra-owner="));
+    assert.match(sessionCookie, /HttpOnly.*Secure.*SameSite=Strict/);
+    const headers = { Cookie: sessionCookie.split(";")[0] };
+    assert.deepEqual((await (await call("/businesses", { headers })).json()).businesses.map(({ slug }) => slug), ["demo"]);
+    assert.equal((await call(`/businesses/other/calendar?start=${monday}&end=${tuesday}`, { headers })).status, 404);
+
+    for (const scenario of [{ subject: "unlinked", result: "access" }, { subject: "no-membership", result: "access" },
+      { badNonce: true, result: "failed" }, { badSignature: true, result: "failed" }]) {
+      const flow = await begin(scenario);
+      const rejected = await call(flow.path, { headers: flow.headers });
+      assert.equal(rejected.headers.get("location"), "/owner/?signin=" + scenario.result);
+      assert.ok(rejected.headers.getSetCookie().every((cookie) => !cookie.startsWith("__Host-zyra-owner=")));
+    }
+
+    const expired = await begin();
+    await pool.query("UPDATE owner_oidc_attempts SET expires_at = clock_timestamp() - interval '1 second'");
+    assert.equal((await call(expired.path, { headers: expired.headers })).status, 400);
+    await expireOwnerIdentityAttempts(pool);
+    assert.equal((await pool.query("SELECT 1 FROM owner_oidc_attempts")).rowCount, 0);
+    await pool.query("DELETE FROM owner_identities WHERE subject = 'linked-subject'");
+    assert.equal((await call("/businesses", { headers })).status, 401);
+  } finally {
+    await new Promise((resolve) => owner.close(resolve));
+    await pool.query("DROP TABLE owner_oidc_attempts, owner_sessions, owner_identities, owner_login_codes, owner_memberships, owner_accounts");
   }
 });

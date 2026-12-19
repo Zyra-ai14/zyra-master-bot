@@ -270,14 +270,35 @@ async function loadCalendar() {
   }
 }
 
-function showLogin(message = "") {
+async function showLogin(message = "") {
   appointment.close();
   clearContact();
   get("login").hidden = false;
   get("dashboard").hidden = true;
   get("logout").hidden = true;
   status.textContent = message;
+  try {
+    const { managed, loginCodes } = await api("/auth/options");
+    if (get("login").hidden) return;
+    get("managed-sign-in").hidden = !managed;
+    get("sign-in").hidden = !loginCodes;
+    if (!managed && !loginCodes) status.textContent = "Owner sign-in is unavailable.";
+  } catch {
+    status.textContent = "Owner sign-in is unavailable.";
+  }
 }
+
+get("managed-sign-in").onclick = async () => {
+  const button = get("managed-sign-in");
+  button.disabled = true;
+  try {
+    const { authorizationUrl } = await api("/auth/oidc/start", { method: "POST" });
+    location.assign(authorizationUrl);
+  } catch {
+    status.textContent = "Could not start organisation sign-in.";
+    button.disabled = false;
+  }
+};
 
 async function start() {
   try {
@@ -294,7 +315,11 @@ async function start() {
     get("dashboard").hidden = false;
     await loadCalendar();
   } catch (error) {
-    showLogin(error.message === "401" ? "" : "Owner sign-in is unavailable.");
+    const outcome = new URLSearchParams(location.search).get("signin");
+    if (outcome) history.replaceState(null, "", location.pathname);
+    showLogin(error.message !== "401" ? "Owner sign-in is unavailable." :
+      outcome === "access" ? "Your organisation account has no dashboard access." :
+      outcome === "failed" ? "Organisation sign-in could not be completed. Try again." : "");
   }
 }
 

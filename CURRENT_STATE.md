@@ -2,7 +2,7 @@
 
 ## Booking audit closeout status
 
-Railway staging deployed `ff09891` and passed the live synthetic booking lifecycle through cancellation and slot release. Its full 33-test automated suite passed on disposable PostgreSQL 18.7. The closeout revision passed 36 tests and deployed to staging as `3c1d3f7`. Both live UX checks passed, and Beekeeper verified the final synthetic cancellation and slot release. The booking engine audit is closed for staging. The read-only owner calendar passed live synthetic staging acceptance at 18:11 on 19 December 2026. Owner-authorized reschedule and cancellation passed local automated testing. The staging rollout keeps edits disabled until the additive migration and live checks are ready. The older development notes below describe the historical implementation.
+Railway staging deployed `ff09891` and passed the live synthetic booking lifecycle through cancellation and slot release. Its full 33-test automated suite passed on disposable PostgreSQL 18.7. The closeout revision passed 36 tests and deployed to staging as `3c1d3f7`. Both live UX checks passed, and Beekeeper verified the final synthetic cancellation and slot release. The booking engine audit is closed for staging. The read-only owner calendar passed live synthetic staging acceptance at 18:11 on 19 December 2026. Owner-authorized rescheduling and cancellation passed live synthetic staging acceptance at 19:23 on 19 December 2026. The next local increment adds managed OpenID Connect sign-in. Public-release security gates remain open. The older development notes below describe the historical implementation.
 
 - [Booking audit](BOOKING_AUDIT.md)
 - [Staging release checklist](RAILWAY_STAGING_ROLLOUT.md)
