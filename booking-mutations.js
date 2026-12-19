@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { calendar, futureAppointment, loadCatalog } from "./booking-calendar.js";
 
@@ -32,16 +32,30 @@ export async function findClient(db, business, draft) {
 
 export async function getAppointment(db, business, reference) {
   if (!reference) return;
+  return readAppointment(db, business, "b.zyra_reference", reference);
+}
+
+export function getAppointmentById(db, business, id) {
+  return readAppointment(db, business, "b.id", id, true);
+}
+
+async function readAppointment(db, business, column, value, includeSnapshots = false) {
   const { rows: [row] } = await db.query(
     `SELECT b.id, b.client_id, b.provider_id, b.service, b.date::text AS date,
       left(b.time::text, 5) AS time, b.notes, b.status, b.zyra_reference,
-      b.booking_starts_at::text, b.booking_timezone, b.updated_at::text AS version, c.name, c.phone, p.name AS provider
+      b.booking_starts_at::text, b.booking_timezone,
+      ${includeSnapshots ? "b.booking_ends_at::text, b.booking_duration_minutes, b.booking_price_cents, b.booking_price_currency," : ""}
+      b.updated_at::text AS version, c.name, c.phone, p.name AS provider
       FROM bookings b JOIN clients c ON c.id = b.client_id AND c.business_id = b.business_id
       LEFT JOIN providers p ON p.id = b.provider_id AND p.business_id = b.business_id
-      WHERE b.business_id = $1 AND b.zyra_reference = $2`,
-    [business.id, reference]
+      WHERE b.business_id = $1 AND ${column} = $2`,
+    [business.id, value]
   );
   return row;
+}
+
+export function appointmentSnapshot(appointment) {
+  return createHash("sha256").update(JSON.stringify(appointment)).digest("hex");
 }
 
 export function priceOf(service, business) {
@@ -88,7 +102,7 @@ export async function checkAvailability(db, business, draft, catalog, identity, 
 }
 
 // The caller owns the transaction and must authenticate the requested action before calling.
-export async function commitBookingChange(db, tenant, details, clock, expiresAt) {
+export async function commitBookingChange(db, tenant, details, clock, expiresAt, authorize) {
   if (!["book", "reschedule", "cancel"].includes(details.action)) throw new Error("Unsupported booking action");
   const { rows: [locked] } = await db.query(
     `SELECT ${businessFields} FROM businesses WHERE id = $1 AND slug = $2 FOR UPDATE`,
@@ -97,11 +111,18 @@ export async function commitBookingChange(db, tenant, details, clock, expiresAt)
   const business = configuredBusiness(locked);
   if (!business) return { kind: "missing-business" };
   if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) return { kind: "expired" };
+  if (authorize && !await authorize(db, business)) return { kind: "unauthorized" };
+  if (expiresAt <= Date.now()) return { kind: "expired" };
   const now = clock();
-  const previous = details.action === "book" ? null : await getAppointment(db, business, details.reference);
+  const previous = details.action === "book" ? null : details.bookingId
+    ? await getAppointmentById(db, business, details.bookingId)
+    : await getAppointment(db, business, details.reference);
+  const snapshotMatches = previous && (details.expectedSnapshot
+    ? appointmentSnapshot(previous) === details.expectedSnapshot
+    : isDeepStrictEqual(previous, details.previous));
   if (details.action !== "book" &&
-      (!previous || !details.previous || !isDeepStrictEqual(previous, details.previous) ||
-       !futureAppointment(previous, business.timezone, now))) {
+      (!snapshotMatches || !futureAppointment(previous, business.timezone, now) ||
+       ["cancelled", "canceled"].includes(folded(previous.status)))) {
     return { kind: "appointment-changed" };
   }
   let reference = previous?.zyra_reference;
@@ -137,7 +158,7 @@ export async function commitBookingChange(db, tenant, details, clock, expiresAt)
       if (!client) return { kind: "identity-conflict" };
       clientId = client.id;
     }
-    const values = [business.id, clientId, provider.id, service.name, details.date, details.time, details.notes, details.duration, Number(service.price_cents), business.booking_currency, ...available.interval(details.time), business.timezone];
+    const values = [business.id, clientId, provider.id, service.name, details.date, details.time, details.bookingId ? previous.notes : details.notes, details.duration, Number(service.price_cents), business.booking_currency, ...available.interval(details.time), business.timezone];
     if (previous) {
       result = await db.query(
         `UPDATE bookings SET provider_id = $3, service = $4, date = $5, time = $6,
@@ -160,5 +181,5 @@ export async function commitBookingChange(db, tenant, details, clock, expiresAt)
     }
   }
   if (result.rowCount !== 1) throw new Error("Expected one booking write");
-  return { kind: "saved", business, reference };
+  return { kind: "saved", business, reference, bookingId: result.rows[0].id, previous };
 }

@@ -255,3 +255,24 @@ dialog::backdrop {
     grid-template-columns: minmax(70px, max-content) minmax(0, 1fr);
   }
 }
+
+#booking-change {
+  border-top: 1px solid var(--line);
+  padding-top: 16px;
+}
+#booking-change label {
+  display: grid;
+  gap: 5px;
+}
+#change-destination {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+#change-destination input {
+  width: 100%;
+  min-width: 0;
+}
+#change-confirmation {
+  margin-top: 12px;
+}

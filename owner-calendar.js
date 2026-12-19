@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { ownerTokenDigest, ownerTokenShape } from "./owner-access.js";
 import { Router } from "express";
+import { registerOwnerBookingChanges } from "./owner-booking-changes.js";
 import { validDate } from "./booking-calendar.js";
 
 const cookieName = "__Host-zyra-owner";
@@ -19,7 +20,7 @@ function sameOrigin(req, res, next) {
   next();
 }
 
-export function ownerCalendar(pool) {
+export function ownerCalendar(pool, { bookingChanges = false, clock = Date.now } = {}) {
   const api = Router();
   api.use((_req, res, next) => {
     res.set("Cache-Control", "no-store");
@@ -95,11 +96,11 @@ export function ownerCalendar(pool) {
 
       const { rows: [calendar] } = await pool.query(
         `WITH tenant AS (
-           SELECT b.id, b.name, b.timezone, b.locale
+           SELECT b.id, b.name, b.timezone, b.locale, m.role
            FROM businesses b JOIN owner_memberships m ON m.business_id = b.id
            WHERE m.account_id = $1 AND b.slug = $2
          )
-         SELECT t.name, t.timezone, t.locale,
+         SELECT t.name, t.timezone, t.locale, ($7::boolean AND t.role = 'owner') AS allow_changes,
            coalesce((SELECT jsonb_agg(jsonb_build_object('id', p.id, 'name', p.name, 'active', p.is_active)
                                     ORDER BY p.name, p.id)
                      FROM providers p WHERE p.business_id = t.id), '[]'::jsonb) AS providers,
@@ -121,7 +122,7 @@ export function ownerCalendar(pool) {
                ORDER BY b.booking_starts_at, b.date, b.time, b.id LIMIT 1001
              ) a), '[]'::jsonb) AS bookings
          FROM tenant t`,
-        [req.ownerAccountId, req.params.slug, start, end, provider ?? null, cancelled === "true"]
+        [req.ownerAccountId, req.params.slug, start, end, provider ?? null, cancelled === "true", bookingChanges]
       );
       if (!calendar) return res.sendStatus(404);
       if (calendar.bookings.length > 1000) return res.status(422).json({ error: "Choose a shorter range or a provider." });
@@ -147,6 +148,8 @@ export function ownerCalendar(pool) {
       res.json(contact);
     } catch (error) { next(error); }
   });
+
+  if (bookingChanges) registerOwnerBookingChanges(api, { pool, sameOrigin, sessionDigest, clock });
 
   api.use((error, _req, res, _next) => {
     console.error("Owner calendar request failed", error?.code || "internal");

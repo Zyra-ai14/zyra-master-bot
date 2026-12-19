@@ -92,6 +92,27 @@ The private PostgreSQL connection used TLS. Certificate and hostname verificatio
 
 The first development change after acceptance moves the booking write path into [booking-mutations.js](booking-mutations.js). Chat still checks the confirmation token and owns the surrounding session transaction. The shared code locks the current business, checks the quote deadline again after the lock wait, verifies the target appointment and available interval, and writes the booking. It returns typed outcomes so both chat and a future calendar UI can handle stale data and conflicts consistently. The owner calendar remains read-only.
 
-The next owner write increment is a confirmed reschedule and cancellation workflow. Before exposing it, enforce a live owner membership check under the write lock, require an expected appointment version, persist actor and action in a transactionally written audit record, and test conflicting owner and chat writes against the same slot. Legacy records without valid snapshots or contact data remain staff-review cases. Stage the new mutation workflow separately from the accepted read-only pilot.
+The owner write increment implements a confirmed reschedule and cancellation workflow behind a separate opt-in flag. Before exposing it, enforce a live owner membership check under the write lock, require an expected appointment version, persist actor and action in a transactionally written audit record, and test conflicting owner and chat writes against the same slot. Legacy records without valid snapshots or contact data remain staff-review cases. Stage the new mutation workflow separately from the accepted read-only pilot.
 
 Local regression passed all 41 tests on disposable PostgreSQL 18.7, including a shared mutation that waits for a business lock until its quote expires and then leaves the calendar unchanged. Quote rendering also avoids adding a second full stop to a note that already ends in punctuation. The follow-up remains local.
+
+
+## Owner edit pilot
+
+An authenticated owner previews a reschedule or cancellation with a reason. Confirmation is tied to the current session, business, booking and snapshot for five minutes. The transaction takes the same business lock and reuses the same availability and price checks as chat. It rechecks the live owner role under that lock and writes the audit record atomically. The record contains the actor ID, reason, booking ID, and non-contact before and after fields. Staff remain read-only. Rescheduling retains the provider, customer, service and notes. Managed edits require an upcoming confirmed appointment with a stored UTC interval.
+
+Local verification passed 42 PostgreSQL 18.7 tests. The owner/chat race left exactly one booking at the contested time. The test also checked staff and cross-tenant denial, role changes, replay, cancellation slot release, stale previews, and rollback when an audit insert failed. At 390 px, Chromium verified that a preview requires a separate confirmation and that completion refreshes the calendar.
+
+### Staging rollout and recovery
+
+1. Publish the release to `staging` with `OWNER_BOOKING_CHANGES_ENABLED` unset. Verify the exact Railway revision and that the current calendar still works. The new routes default to off and will stay off at boot if the owner change tables are missing.
+2. In the existing Railway SSH session on `faithful-love / staging / reliable-patience`, run the guarded migration. It verifies the exact private database, TLS, the existing pilot schema, synthetic fixtures and absence of the new relations. It creates two tables and three indexes in one transaction with bounded lock and statement waits.
+3. After verifying the migration, enable `OWNER_BOOKING_CHANGES_ENABLED=true` in staging only. Use a new synthetic future appointment. Check that preview does not change the row, reschedule preserves the booking ID, cancellation releases the interval, audit data matches both changes, and staff and other tenants are denied at both write endpoints. Re-run the read-only live runner and verify chat still books and reschedules.
+4. If any live verification fails, turn the edit flag off and keep booking, calendar and audit rows for inspection. If migration fails, leave the flag off and inspect the first error. Do not restore the database for an owner interface failure.
+
+```sh
+export PATH="/mise/installs/node/26.14.0/bin:$PATH"
+node scripts/staging-owner-changes-migrate.js
+```
+
+The next increment is automated live owner edit acceptance with synthetic fixtures. Managed identity provisioning and the verified PostgreSQL CA remain on the roadmap and the mandatory public-launch checklist.

@@ -172,3 +172,14 @@ The operator removed staging deployment `0e2f9ba7` (commit `2912320`) and verifi
 - [ ] Before enabling calendar edits, verify authenticated owner authorization under the business lock, transactional audit records, stale-version rejection, and a chat/owner booking race through the shared mutation code.
 
 The read-only synthetic pilot acceptance is complete. All unchecked mandatory public-release gates above remain open.
+
+
+### Owner edits release checklist
+
+- [x] Owner-only confirmation and an atomic audit record passed the local 42-test suite, including a competing chat booking and audit-insert rollback.
+- [x] Mobile Chromium verified review, explicit confirmation and calendar refresh with mocked responses.
+- [ ] Verify the owner edit candidate runs in Railway staging with the edit flag unset.
+- [ ] Apply and verify the additive owner edit migration on staging.
+- [ ] Enable owner edits for the synthetic staging pilot and verify live owner, staff, cross-tenant, audit and chat regression cases.
+
+Public release remains gated on the mandatory controls above, including database certificate verification.

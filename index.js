@@ -24,7 +24,7 @@ export function createApp(options) {
     res.set("Referrer-Policy", "no-referrer");
     next();
   });
-  if (options.ownerDashboard) app.use("/owner/api", ownerCalendar(options.pool));
+  if (options.ownerDashboard) app.use("/owner/api", ownerCalendar(options.pool, { bookingChanges: options.ownerBookingChanges, clock: options.clock }));
   const publicDir = fileURLToPath(new URL("./public/", import.meta.url));
   app.use(express.static(publicDir));
   app.use("/public", express.static(publicDir));
@@ -68,7 +68,20 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   });
   const allowedOrigins = process.env.CHAT_ALLOWED_ORIGINS?.split(",").map((origin) => origin.trim()).filter(Boolean);
   const ownerDashboard = process.env.OWNER_DASHBOARD_ENABLED === "true";
-  createApp({ pool, interpret, notify, allowedOrigins, ownerDashboard }).listen(process.env.PORT || 3000);
+  let ownerBookingChanges = false;
+  if (ownerDashboard && process.env.OWNER_BOOKING_CHANGES_ENABLED === "true") {
+    try {
+      const { rows: [schema] } = await pool.query(
+        `SELECT to_regclass('owner_booking_intents') IS NOT NULL
+            AND to_regclass('owner_booking_audit') IS NOT NULL AS available`
+      );
+      ownerBookingChanges = schema.available;
+    } catch {
+      console.error("Could not verify the owner booking change schema.");
+    }
+    if (!ownerBookingChanges) console.error("Owner booking changes remain disabled.");
+  }
+  createApp({ pool, interpret, notify, allowedOrigins, ownerDashboard, ownerBookingChanges }).listen(process.env.PORT || 3000);
   setInterval(() => {
     pool.query(`WITH expired AS (
       SELECT business_slug, session_id FROM zyra_chat_sessions
@@ -78,5 +91,13 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     WHERE sessions.business_slug = expired.business_slug AND sessions.session_id = expired.session_id`)
       .catch(() => console.error("Expired chat session cleanup failed."));
     if (ownerDashboard) expireOwnerAccess(pool).catch(() => console.error("Expired owner access cleanup failed."));
+    if (ownerBookingChanges) {
+      pool.query(`WITH expired AS (
+        SELECT token_digest FROM owner_booking_intents WHERE expires_at <= clock_timestamp()
+        ORDER BY expires_at LIMIT 500 FOR UPDATE SKIP LOCKED
+      )
+      DELETE FROM owner_booking_intents i USING expired WHERE i.token_digest = expired.token_digest`)
+        .catch(() => console.error("Expired owner booking intent cleanup failed."));
+    }
   }, 60000).unref();
 }

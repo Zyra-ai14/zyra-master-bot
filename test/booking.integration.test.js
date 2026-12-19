@@ -612,6 +612,11 @@ integration("owner calendar requires a single-use login and live tenant membersh
     assert.match(header, /HttpOnly.*Secure.*SameSite=Strict/);
     const headers = { Cookie: header.split(";")[0] };
     const getOwner = (path) => fetch(url + path, { headers });
+    const editsDisabled = await fetch(url + "/businesses/demo/bookings/1/changes", {
+      method: "POST", headers: { ...headers, "Content-Type": "application/json", "Sec-Fetch-Site": "same-origin" },
+      body: JSON.stringify({ action: "cancel", reason: "customer_request" }),
+    });
+    assert.equal(editsDisabled.status, 404);
     const businesses = await (await getOwner("/businesses")).json();
     assert.deepEqual(businesses.businesses.map(({ slug }) => slug), ["demo"]);
     assert.equal((await getOwner("/businesses/other/calendar" + bounds)).status, 404);
@@ -771,5 +776,102 @@ integration("a shared booking mutation makes no write if its quote expires durin
     await second.query("ROLLBACK");
     first.release();
     second.release();
+  }
+});
+
+integration("owner mutations authorize at confirmation, race with chat and audit atomically", async () => {
+  await pool.query(await readFile(new URL("../db/owner-calendar.sql", import.meta.url), "utf8"));
+  await pool.query(await readFile(new URL("../db/owner-booking-changes.sql", import.meta.url), "utf8"));
+  const ownerApp = createApp({ pool: secondPool, interpret, ownerDashboard: true, ownerBookingChanges: true, clock: () => now })
+    .listen(0, "127.0.0.1");
+  await once(ownerApp, "listening");
+  const url = `http://127.0.0.1:${ownerApp.address().port}/owner/api`;
+  const origin = "same-origin";
+  const reason = "customer_request";
+  async function post(cookie, endpoint, payload, site = origin) {
+    return fetch(url + endpoint, {
+      method: "POST", headers: { "Content-Type": "application/json", "Sec-Fetch-Site": site, Cookie: cookie },
+      body: JSON.stringify(payload),
+    });
+  }
+  async function signIn(id) {
+    const result = await post("", "/session", { code: await issueOwnerCode(pool, id) });
+    assert.equal(result.status, 204);
+    return result.headers.get("set-cookie").split(";")[0];
+  }
+  async function preview(cookie, path, changes) {
+    const result = await post(cookie, path, { reason, ...changes });
+    assert.equal(result.status, 201);
+    return result.json();
+  }
+  try {
+    await pool.query(`
+      INSERT INTO owner_accounts (label) VALUES ('Owner'), ('Staff');
+      INSERT INTO owner_memberships VALUES (1, 1, 'owner'), (2, 1, 'staff');
+    `);
+    const owner = await signIn(1);
+    const sameAccount = await signIn(1);
+    const staff = await signIn(2);
+    const original = session();
+    await original.say(request() + "; notes=Use side door.");
+    reference(await original.say("confirm"));
+    const path = "/businesses/demo/bookings/1/changes";
+    const confirmation = path + "/confirm";
+
+    assert.equal((await post("", path, { action: "cancel", reason })).status, 401);
+    assert.equal((await post(owner, path, { action: "cancel", reason }, "cross-site")).status, 403);
+    assert.equal((await post(staff, path, { action: "cancel", reason })).status, 404);
+    assert.equal((await post(owner, path.replace("/demo/", "/other/"), { action: "cancel", reason })).status, 404);
+    assert.equal((await post(owner, path, { action: "reschedule", date: monday, time: "9:5", reason })).status, 400);
+
+    const staleCancel = await preview(owner, path, { action: "cancel" });
+    const move = await preview(owner, path, { action: "reschedule", date: monday, time: "11:00" });
+    assert.deepEqual(move.proposed, { date: monday, time: "11:00", timezone: "Europe/London", duration: 60, price: "GBP 49.50" });
+    assert.equal((await records())[0].time, "10:00");
+    assert.equal((await post(sameAccount, confirmation, { token: move.token })).status, 404);
+    assert.equal((await post(staff, confirmation, { token: move.token })).status, 404);
+    await pool.query("UPDATE owner_memberships SET role = 'staff' WHERE account_id = 1");
+    assert.equal((await post(owner, confirmation, { token: move.token })).status, 404);
+    await pool.query("UPDATE owner_memberships SET role = 'owner' WHERE account_id = 1");
+
+    const competing = session();
+    assert.ok((await competing.say(request({ time: "11:00", name: "Jordan Vale", phone: "07700900999" }))).confirmationToken);
+    const [ownerResult, chatResult] = await Promise.all([
+      post(owner, confirmation, { token: move.token }), competing.say("confirm"),
+    ]);
+    const ownerWon = ownerResult.status === 200;
+    assert.ok(ownerWon || ownerResult.status === 409);
+    assert.equal(/reference is/.test(chatResult.reply), !ownerWon);
+    assert.equal((await records()).filter(({ time }) => time === "11:00").length, 1);
+
+    const target = ownerWon ? move : await preview(owner, path, { action: "reschedule", date: monday, time: "14:00" });
+    if (!ownerWon) assert.equal((await post(owner, confirmation, { token: target.token })).status, 200);
+    assert.equal((await post(owner, confirmation, { token: target.token })).status, 200);
+    assert.equal((await post(owner, confirmation, { token: staleCancel.token })).status, 409);
+    const [moved] = await records();
+    assert.equal(moved.time, ownerWon ? "11:00" : "14:00");
+    assert.equal(moved.notes, "Use side door.");
+    const audit = await records("owner_booking_audit");
+    assert.equal(audit.length, 1);
+    assert.equal(audit[0].actor_account_id, "1");
+    assert.equal(audit[0].before_state.local_time, "10:00");
+    assert.equal(audit[0].after_state.local_time, moved.time);
+    assert.equal(audit[0].reason, reason);
+    assert.ok(!("client_id" in audit[0].after_state));
+
+    const cancel = await preview(owner, path, { action: "cancel" });
+    assert.equal((await records())[0].status, "booked");
+    await pool.query(`ALTER TABLE owner_booking_audit ADD CONSTRAINT fail_cancel CHECK (action <> 'cancel')`);
+    assert.equal((await post(owner, confirmation, { token: cancel.token })).status, 500);
+    assert.equal((await records())[0].status, "booked");
+    await pool.query("ALTER TABLE owner_booking_audit DROP CONSTRAINT fail_cancel");
+    assert.equal((await post(owner, confirmation, { token: cancel.token })).status, 200);
+    assert.equal((await post(owner, confirmation, { token: cancel.token })).status, 200);
+    assert.equal((await records())[0].status, "cancelled");
+    assert.deepEqual((await records("owner_booking_audit")).map(({ action }) => action), ["reschedule", "cancel"]);
+    assert.ok((await session().say(request({ time: moved.time, name: "Released Slot", phone: "07700900777" }))).confirmationToken);
+  } finally {
+    await new Promise((resolve) => ownerApp.close(resolve));
+    await pool.query("DROP TABLE owner_booking_audit, owner_booking_intents, owner_sessions, owner_login_codes, owner_memberships, owner_accounts");
   }
 });

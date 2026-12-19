@@ -38,11 +38,110 @@ function moveDate(days) {
   dateInput.value = new Date(Date.parse(dateInput.value) + days * dayMs).toISOString().slice(0, 10);
 }
 
+const changeForm = get("booking-change");
+const changeConfirmation = get("change-confirmation");
+const changeStatus = get("change-status");
+const previewButton = get("change-preview");
+const applyButton = get("change-apply");
+let changeRequest;
+
+function clearChange() {
+  changeRequest?.abort();
+  changeForm.reset();
+  changeForm.hidden = true;
+  changeForm.onsubmit = null;
+  changeForm.oninput = null;
+  changeConfirmation.hidden = true;
+  changeStatus.textContent = "";
+  applyButton.onclick = null;
+}
+
+function configureChange(booking, business) {
+  if (!business.allow_changes || booking.status !== "booked" || Date.parse(booking.starts_at) <= Date.now() || !booking.starts_at) return;
+  const path = `/businesses/${encodeURIComponent(businessSelect.value)}/bookings/${booking.id}/changes`;
+  const actionField = get("change-action");
+  const dateField = get("change-date");
+  const timeField = get("change-time");
+  changeForm.hidden = false;
+  previewButton.disabled = false;
+  get("change-destination").hidden = false;
+  dateField.value = isoDay(new Date(booking.starts_at), business.timezone);
+  timeField.value = new Intl.DateTimeFormat("sv-SE", {
+    hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: business.timezone,
+  }).format(new Date(booking.starts_at));
+  dateField.required = timeField.required = true;
+
+  const sendChange = (suffix, payload, signal) => api(path + suffix, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload), signal,
+  });
+
+  changeForm.oninput = () => {
+    changeRequest?.abort();
+    previewButton.disabled = false;
+    changeConfirmation.hidden = true;
+    changeStatus.textContent = "";
+    get("change-destination").hidden = actionField.value === "cancel";
+    dateField.required = timeField.required = actionField.value === "reschedule";
+  };
+
+  changeForm.onsubmit = async (event) => {
+    event.preventDefault();
+    const request = new AbortController();
+    changeRequest?.abort();
+    changeRequest = request;
+    previewButton.disabled = true;
+    changeConfirmation.hidden = true;
+    changeStatus.textContent = "Checking change…";
+    try {
+      const { token, action, current, proposed } = await sendChange("", {
+        action: actionField.value, date: dateField.value, time: timeField.value, reason: get("change-reason").value,
+      }, request.signal);
+      if (request.signal.aborted) return;
+      const original = `${current.local_date} at ${current.local_time} (${current.timezone})`;
+      get("change-summary").textContent = action === "cancel"
+        ? `Cancel the appointment on ${original}?`
+        : `Move the appointment from ${original} to ${proposed.date} at ${proposed.time} (${proposed.timezone})? ${proposed.duration} minutes, ${proposed.price}.`;
+      applyButton.textContent = action === "cancel" ? "Confirm cancellation" : "Confirm reschedule";
+      applyButton.disabled = false;
+      changeConfirmation.hidden = false;
+      changeStatus.textContent = "";
+      applyButton.onclick = async () => {
+        const confirmation = new AbortController();
+        changeRequest = confirmation;
+        applyButton.disabled = previewButton.disabled = true;
+        for (const input of changeForm.querySelectorAll("input, select")) input.disabled = true;
+        try {
+          await sendChange("/confirm", { token }, confirmation.signal);
+          if (confirmation.signal.aborted) return;
+          await loadCalendar();
+          status.textContent = action === "cancel" ? "Appointment cancelled." : "Appointment rescheduled.";
+        } catch (error) {
+          if (confirmation.signal.aborted) return;
+          if (error.message === "401") return showLogin("Your session ended. Sign in again.");
+          changeStatus.textContent = error.message === "409"
+            ? "The quote expired or the appointment changed. Review it again."
+            : "The change could not be confirmed. Refresh before retrying.";
+          changeConfirmation.hidden = true;
+        } finally {
+          for (const input of changeForm.querySelectorAll("input, select")) input.disabled = false;
+          previewButton.disabled = false;
+        }
+      };
+    } catch (error) {
+      if (!request.signal.aborted) changeStatus.textContent = error.message === "409"
+        ? "This booking or the requested time is unavailable." : "Could not preview the change.";
+    } finally {
+      if (!request.signal.aborted) previewButton.disabled = false;
+    }
+  };
+}
+
 function clearContact() {
   contactRequest?.abort();
   contact.textContent = "";
   showContact.onclick = null;
   showContact.hidden = true;
+  clearChange();
 }
 
 appointment.addEventListener("close", () => {
@@ -90,6 +189,7 @@ function openAppointment(booking, business, time) {
       }
     };
   }
+  configureChange(booking, business);
   appointment.showModal();
 }
 
