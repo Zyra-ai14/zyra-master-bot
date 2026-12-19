@@ -250,6 +250,19 @@ function hasIdentityEvidence(value, message) {
     !/[\p{L}\p{M}]/u.test(text[start + value.length] || "");
 }
 
+function updateNotes(draft, message, extractedNotes, timezone) {
+  if (/^\s*(?:please\s+)?(?:clear|remove)(?: the| my)? (?:booking )?notes[.!]?\s*$/i.test(message)) {
+    draft.notes = "";
+    return;
+  }
+  const notes = clean(extractedNotes).slice(0, 500);
+  const normalized = folded(notes).replace(/[.!?]+$/, "").replace(/\s+/g, " ");
+  const city = timezone.split("/").at(-1).replaceAll("_", " ").toLowerCase();
+  const zoneOnly = [folded(timezone), city, city + " time", "local time", "business local time"].includes(normalized) ||
+    /^(?:utc(?:[+-][\d:]+)?|gmt(?:[+-][\d:]+)?|[ecmp][sd]t|(?:eastern|central|mountain|pacific)(?: (?:standard|daylight))? time)$/.test(normalized);
+  if (normalized && !zoneOnly && folded(message).replace(/\s+/g, " ").includes(normalized)) draft.notes = notes;
+}
+
 function updateDraft(draft, message, extracted, catalog, business, now) {
   const { services, providers } = catalog;
   let selectionText = message;
@@ -275,7 +288,7 @@ function updateDraft(draft, message, extracted, catalog, business, now) {
     draft.date = validDate(resolved) ? resolved : undefined;
   }
   if (time) draft.time = normalizeTimeInput(time);
-  if (typeof extracted.notes === "string") draft.notes = extracted.notes.trim().slice(0, 500);
+  updateNotes(draft, message, extracted.notes, business.timezone);
   if (draft.action !== "book") return;
   const name = customerName(extracted.name);
   const validPhone = phoneNumber(extracted.phone);
@@ -454,6 +467,7 @@ export function createBookingChat({ pool, interpret, notify, clock = Date.now })
       db = await pool.connect();
       await db.query("BEGIN ISOLATION LEVEL READ COMMITTED");
       await db.query("SET LOCAL DateStyle = 'ISO, YMD'");
+      await db.query("SET LOCAL TIME ZONE 'UTC'");
       // Same-session turns are ordered across workers. Only confirmation turns lock the business.
       const fields = "id, name, timezone, locale, booking_hours, booking_currency";
       const lookup = await db.query(`SELECT ${fields} FROM businesses WHERE slug = $1`, [slug]);
@@ -471,16 +485,24 @@ export function createBookingChat({ pool, interpret, notify, clock = Date.now })
          RETURNING state`,
         [slug, sessionId]
       );
-      if (confirmation.test(message)) {
-        const locked = await db.query(`SELECT ${fields} FROM businesses WHERE id = $1 FOR UPDATE`, [business.id]);
-        business = locked.rows[0];
-      }
-      // A business may change its slug, and a retired slug may be reassigned.
+      // A retired slug may be reassigned, so a session must belong to the same business ID.
       const state = session.state.businessId === String(business.id)
         ? session.state : { businessId: String(business.id) };
+      const token = clean(req.body.confirmationToken);
+      if (confirmation.test(message) && token && token === state.pending?.token && state.pending.until > Date.now()) {
+        const locked = await db.query(
+          `SELECT ${fields} FROM businesses WHERE id = $1 AND slug = $2 FOR UPDATE`,
+          [business.id, slug]
+        );
+        if (!locked.rows[0]) {
+          await db.query("ROLLBACK");
+          return res.status(404).json(reply("I couldn’t find this business."));
+        }
+        business = locked.rows[0];
+      }
       business.timezone ||= "Europe/London";
       business.locale ||= "en-GB";
-      outcome = await processTurn(db, business, state, message, clean(req.body.confirmationToken), interpret, clock());
+      outcome = await processTurn(db, business, state, message, token, interpret, clock());
       await db.query(
         `UPDATE zyra_chat_sessions SET state = $3, expires_at = clock_timestamp() + interval '30 minutes'
          WHERE business_slug = $1 AND session_id = $2`,

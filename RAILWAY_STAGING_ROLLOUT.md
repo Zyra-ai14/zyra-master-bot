@@ -139,3 +139,15 @@ The cutover is pending access from the execution workspace. The Mac tunnel on po
 ### Hosted cutover progress
 
 The operator removed staging deployment `0e2f9ba7` (commit `2912320`) and verified `reliable-patience` offline. The staging drain query returned zero other client sessions, zero prepared transactions, and counts matching the verified backup. After applying the migration, the operator verified the two business columns, seven booking columns, valid interval constraint, four valid indexes, empty session table and matching legacy row counts. The fixture transaction committed. Beekeeper showed both synthetic businesses with their expected time zones, currencies and configured hours. Backend publication and live acceptance are pending.
+
+## Audit closeout checklist
+
+- [x] Staging backup restored with all six legacy table counts matching.
+- [x] Staging writer drained, migration verified, and synthetic fixtures configured.
+- [x] `ff09891` active on staging and full 33-test automated suite passed against local PostgreSQL 18.7.
+- [x] Live staging checks passed for quote-only behavior, quote expiry, confirmation, written-date overlap, reschedule on the same row, cancellation, and slot release.
+- [x] Closeout candidate passed all 36 automated tests against local PostgreSQL 18.7.
+- [ ] Publish the approved closeout commit to `staging` and verify Railway activates the exact revision. No additional migration applies.
+- [ ] In the New York fixture, request a quote with “New York time” and verify that the time-zone wording stays out of Notes. Include an explicit appointment instruction in another quote and verify it is retained. Leave both unconfirmed.
+- [ ] Verify alternative spacing with a synthetic conflict. Keep the earliest available slot and verify that displayed alternatives are at least 15 minutes apart. Cancel any temporary confirmed fixture booking through the normal flow.
+- [ ] Confirm remaining operational controls before public launch, including request limits, model spend controls, verified database TLS, and a fresh backup and legacy data review for the intended environment. Any production access or release requires separate authorization.

@@ -1,5 +1,14 @@
 # Zyra AI — Current Development State
 
+## Booking audit closeout status
+
+Railway staging deployed `ff09891` and passed the live synthetic booking lifecycle through cancellation and slot release. Its full 33-test automated suite passed on disposable PostgreSQL 18.7. The closeout candidate passed 36 tests and is pending staging deployment and live verification of spaced alternatives and note extraction. The older development notes below describe the historical implementation.
+
+- [Booking audit](BOOKING_AUDIT.md)
+- [Staging release checklist](RAILWAY_STAGING_ROLLOUT.md)
+- [Business owner dashboard and calendar plan](BUSINESS_OWNER_DASHBOARD_PLAN.md)
+
+
 For the booking implementation on the staging audit checkout, see [Booking engine audit](BOOKING_AUDIT.md). The booking descriptions below reflect the pre-audit system.
 
 Last updated: 31 August 2026

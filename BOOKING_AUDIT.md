@@ -54,3 +54,27 @@ Second-pass automated results supersede the initial test counts above. **31 pass
 Live staging rejected the 09:30 New York request after receiving the date in ISO format. The existing booking ran from 09:07 to 09:52, and the first alternative was exactly 09:52. The other alternatives, 09:53 and 09:54, were valid but too close together to give the caller meaningful choices. A UX follow-up should preserve the earliest valid slot and space subsequent suggestions farther apart while still offering options within narrow opening windows. No alternative was confirmed.
 
 The first overlap attempt also exposed a date-parsing issue. The parser now handles a model-extracted written date with a weekday prefix and checks that the weekday matches. The full 33-test suite passed locally on PostgreSQL 18.7. Live validation of the new revision remains pending.
+
+### Live staging verification
+
+The operator verified on Railway staging that a quote created no client or booking row, an expired quote could not be confirmed, and explicit confirmation created one client and booking. Deployment `ff09891` passed the written-date overlap retest. Booking ID 3 stayed at 09:07 until rescheduling was confirmed. Beekeeper then verified one row with the same ID at 10:30 New York time, Alex Fixture, 45 minutes, USD 59.00 and a 15:30–16:15 UTC interval.
+
+Cancellation left booking 3 active until explicit confirmation. Beekeeper then showed the same row as cancelled, and a fresh session quoted the freed 10:30 slot without a new confirmation. The release quote classified “New York time” as a note. This is a field-extraction UX follow-up alongside spacing alternative time suggestions.
+
+## Closeout candidate
+
+The full suite passed on an isolated checkout of the published staging revision `ff09891` against disposable PostgreSQL 18.7. All 33 tests passed. The closeout candidate passed 36 tests on PostgreSQL 18.7, including three new regressions. Both runs used mocked OpenAI and notifications. Live evidence above applies to the earlier deployed revision.
+
+The closest valid alternative is still offered at minute precision. Subsequent options are at least 15 minutes from any listed option. A narrow opening can produce fewer options. The model is instructed to capture only explicit extra instructions as notes, and the server suppresses standalone time-zone wording and ignores notes absent from the caller's text. Existing genuine notes survive turns that merely restate the zone.
+
+Confirmation now takes a business row lock only with a matching, unexpired pending token. It also checks that the locked business still owns the requested slug after any lock wait. Booking transactions use UTC for database timestamp handling across workers. The engine still serializes qualifying writes by business and rechecks overlap and appointment state before committing.
+
+| Risk reviewed | Closeout finding |
+| --- | --- |
+| Public chat abuse | Confirmation tokens and references are opaque capabilities. Keep them out of logs and shared screenshots. The process-level concurrency limit bounds local pressure. Rate limits and model spend controls must be verified at the ingress before public launch. A browser origin allowlist alone is not an API access barrier. |
+| Calendar concurrency | PostgreSQL tests cover conflicts across replicas and rollback on failure. The business lock coordinates application writers. Direct SQL or future dashboard writers must use the same mutation service or an equivalent database-enforced invariant. |
+| Tenant isolation | Sessions, catalog, availability, client lookup and reference lookup are tenant-scoped. Confirmation revalidates the slug after acquiring the business lock. Future owner access requires authenticated membership checks independent of chat capabilities. |
+| Customer identity | Chat requires supported name and phone evidence. Conflicting legacy matches fail safely. Phone matching strips punctuation but does not unify domestic and international representations or prove control. Staff identity verification is required for ambiguous records and legacy appointments without references. |
+| Integrity and deployment | Confirmed rows retain duration, price, local zone and UTC interval. The staging migration and actual backup restore were verified separately. Public release still requires a verified database TLS configuration and production data preflight in an independently authorized release. |
+
+Local acceptance passed. The prior staged deployment passed the core live lifecycle. The closeout candidate still needs a staging deploy and live checks of the two UX fixes before marking the release accepted. The next phase is scoped in [Business owner dashboard and calendar](BUSINESS_OWNER_DASHBOARD_PLAN.md).

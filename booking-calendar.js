@@ -143,12 +143,18 @@ export async function calendar(db, { business, service, date, providers, clientI
 export function suggestTimes(available, requested = "00:00") {
   const nearest = minuteOfDay(requested);
   const suggestions = [];
+  const suggestedOffsets = [];
   const offsets = Array.from({ length: 1440 }, (_, index) => index)
     .sort((a, b) => Math.abs(a - nearest) - Math.abs(b - nearest));
   for (const offset of offsets) {
+    // Keep the closest slot, then give callers meaningfully different options.
+    if (suggestedOffsets.some((offered) => Math.abs(offset - offered) < 15)) continue;
     const time = `${String(Math.floor(offset / 60)).padStart(2, "0")}:${String(offset % 60).padStart(2, "0")}`;
     const [provider] = available(time);
-    if (provider) suggestions.push({ time, provider });
+    if (provider) {
+      suggestions.push({ time, provider });
+      suggestedOffsets.push(offset);
+    }
     if (suggestions.length === 3) break;
   }
   return suggestions;

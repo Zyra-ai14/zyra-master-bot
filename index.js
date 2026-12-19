@@ -40,7 +40,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       messages: [
         {
           role: "system",
-          content: "Extract booking details explicitly supplied in the latest message. Return a JSON object with optional string fields name, phone, service, provider, date, time, notes. Omit missing fields. Use exact catalog names and 'any' for no provider preference. Preserve dates as written or use YYYY-MM-DD. For rescheduling extract the destination date/time only. Never copy fields from prior state or invent contact details. No customer-facing text.",
+          content: "Extract booking details explicitly supplied in the latest message. Return a JSON object with optional string fields name, phone, service, provider, date, time, notes. Omit missing fields. Use exact catalog names and 'any' for no provider preference. Preserve dates as written or use YYYY-MM-DD. For rescheduling extract the destination date/time only. Never copy fields from prior state or invent contact details. Only include notes when the customer explicitly supplies a special instruction or extra appointment detail. Copy it verbatim and omit dates, times, time zones, service, provider, name and phone from notes. No customer-facing text.",
         },
         { role: "user", content: JSON.stringify(input) },
       ],

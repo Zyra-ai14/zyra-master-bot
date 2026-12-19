@@ -526,3 +526,49 @@ integration("rehearses migration and booking writes with native PostgreSQL date,
     await admin.query(`DROP SCHEMA ${typedSchema} CASCADE`);
   }
 });
+
+integration("offers spaced alternatives while keeping the earliest available minute", async () => {
+  const first = session();
+  await first.say(request({ time: "09:07", service: "Consultation" }));
+  reference(await first.say("confirm"));
+  const result = await session().say(request({ time: "09:30", service: "Consultation" }));
+  assert.match(result.reply, /9:37am.*9:52am.*10:07am/);
+  assert.equal(result.confirmationToken, undefined);
+  await pool.query(`UPDATE businesses SET booking_hours = '{"mon":[["09:07","10:10"]]}' WHERE id = 1`);
+  const narrow = await session().say(request({ time: "09:30", service: "Consultation" }));
+  assert.match(narrow.reply, /9:37am/);
+  assert.doesNotMatch(narrow.reply, /9:38am|9:39am/);
+});
+
+integration("keeps explicit booking instructions and excludes standalone timezone context from notes", async () => {
+  const chat = session("other");
+  const bookingRequest = request({ provider: "Alex" });
+  const timezoneOnly = await chat.say(bookingRequest + "; notes=New York time.");
+  assert.doesNotMatch(timezoneOnly.reply, /Notes:/);
+  const actual = await chat.say("notes=Please use the side door");
+  assert.match(actual.reply, /Notes: Please use the side door/);
+  const followup = await chat.say("notes=New York time");
+  assert.match(followup.reply, /Notes: Please use the side door/);
+  reference(await chat.say("confirm"));
+  assert.equal((await records())[0].notes, "Please use the side door");
+});
+
+integration("rejects an invalid confirmation even while the business row is locked", async () => {
+  const chat = session();
+  const quote = await chat.say(request());
+  const writer = await pool.connect();
+  try {
+    await writer.query("BEGIN");
+    await writer.query("SELECT id FROM businesses WHERE slug = 'demo' FOR UPDATE");
+    const response = await fetch(`http://127.0.0.1:${server.address().port}/chat`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ message: "confirm", businessSlug: "demo", sessionId: chat.id, confirmationToken: randomUUID() }),
+      signal: AbortSignal.timeout(1500),
+    });
+    assert.match((await response.json()).reply, /latest booking summary/);
+  } finally {
+    await writer.query("ROLLBACK");
+    writer.release();
+  }
+  reference(await chat.say("confirm", quote.confirmationToken));
+});
