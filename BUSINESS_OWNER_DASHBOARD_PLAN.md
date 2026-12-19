@@ -68,3 +68,5 @@ If the pilot fails, disable the staging owner flag. The additive owner tables ca
 ### Pilot candidate verification
 
 The candidate passed all 39 automated tests on PostgreSQL 18.7. The migration regression forced a relation collision and verified that the transaction rolled back its earlier additions while preserving the booking schema and the existing relation. A local Chromium check at 390 px, using mocked data, verified the day-view default, 44 px controls and a scrollable week confined to the calendar. Hosted isolation, migration and live role checks require the staging operator.
+
+The staging operator reported the database preflight as `railway | public | 18.7 | true | 2 | true | 0 | true`. The owner migration is ready for that verified Beekeeper connection. For the account step, use [the staged synthetic account transaction](db/staging-owner-fixtures.sql) after confirming the owner migration. Local PostgreSQL 18.7 rehearsal created one owner and one staff membership scoped to the New York fixture and rejected a rerun with the original two memberships intact.
