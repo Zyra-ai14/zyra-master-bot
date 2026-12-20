@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Business setup · Zyra</title>
+  <link rel="stylesheet" href="/owner/calendar.css">
+  <script type="module" src="/owner/setup.js"></script>
+</head>
+<body>
+<header class="top"><span class="brand">zyra<span>.</span></span><a href="/owner/">Back to calendar</a></header>
+<main class="availability-page">
+  <h1>Business setup</h1>
+  <p id="status" role="status" aria-live="polite"></p>
+  <form id="create" hidden>
+    <h2>Create a business draft</h2>
+    <label>Business name <input id="new-name" maxlength="100" required></label>
+    <label>URL name <input id="new-slug" maxlength="63" required placeholder="example-business"></label>
+    <button class="primary">Create draft</button>
+  </form>
+  <label>Business <select id="business"></select></label>
+  <div id="workspace" hidden>
+    <nav class="workspace-tabs" id="setup-navigation" aria-label="Setup sections">
+      <a href="#checklist">Readiness</a><a href="#settings">Business details</a>
+      <a href="#service-form">Services</a><a href="#provider-form">Providers</a><a href="#assistant-preview">Preview</a>
+    </nav>
+    <section id="checklist">
+      <h2>Readiness</h2>
+      <ul id="checks"></ul>
+      <a id="knowledge">Set public contact details, policies and FAQs</a>
+      <p><a id="availability">Set individual availability and review staff permissions</a></p>
+      <div id="activate">
+        <label class="availability-check"><input id="confirm" type="checkbox"> I have reviewed the preview and am ready to publish the customer assistant</label>
+        <button class="primary" id="publish" type="button">Activate assistant</button>
+      </div>
+    </section>
+    <form id="settings">
+      <section>
+        <h2>Business details and opening hours</h2>
+        <p id="live-rules" hidden>You can widen opening hours and add provider eligibility. For a new service, save it inactive, assign an active provider, then reopen and activate it. Contact your operator to change existing prices or reduce availability.</p>
+        <div class="availability-inputs">
+          <label>Business name <input id="name" maxlength="100" required></label>
+          <label>Brand accent <input id="accent" type="color"></label>
+          <label>Time zone <select id="timezone" required></select></label>
+          <label>Currency <select id="currency" required></select></label>
+          <label>Locale <input id="locale" maxlength="35" required placeholder="en-GB"></label>
+        </div>
+        <div id="hours"></div>
+        <h3>Closure dates</h3>
+        <div class="availability-inputs">
+          <label>Date <input type="date" id="closure"></label><button type="button" id="add-closure">Add closure</button>
+        </div>
+        <ul id="closures"></ul>
+        <button class="primary">Save business details</button>
+      </section>
+    </form>
+    <form id="service-form">
+      <section>
+        <h2>Services</h2>
+        <label>Service <select id="service"></select></label>
+        <div class="availability-inputs">
+          <label>Name <input id="service-name" maxlength="100" required></label>
+          <label>Price <input id="price" type="number" min="0" max="100000000" step="1" required></label>
+          <label>Duration in minutes <input id="duration" type="number" min="5" max="1440" required></label>
+        </div>
+        <p id="price-label"></p>
+        <label>Description <textarea id="description" maxlength="500"></textarea></label>
+        <label>Alternate names, one per line <textarea id="aliases" maxlength="807"></textarea></label>
+        <label class="availability-check"><input id="service-active" type="checkbox"> Offer this service</label>
+        <button class="primary">Save service</button>
+      </section>
+    </form>
+    <form id="provider-form">
+      <section>
+        <h2>Providers and eligibility</h2>
+        <label>Provider <select id="provider"></select></label>
+        <label>Name <input id="provider-name" maxlength="100" required></label>
+        <fieldset><legend>Services this provider can deliver</legend><div id="eligibility"></div></fieldset>
+        <label class="availability-check"><input id="provider-active" type="checkbox"> Accept bookings for this provider</label>
+        <button class="primary">Save provider</button>
+      </section>
+    </form>
+    <section id="assistant-preview">
+      <h2>Customer assistant preview</h2>
+      <p id="preview-name"></p>
+      <ul id="preview-services"></ul>
+      <p id="preview-contact"></p>
+      <dl id="preview-faqs"></dl>
+    </section>
+  </div>
+</main>
+</body>
+</html>

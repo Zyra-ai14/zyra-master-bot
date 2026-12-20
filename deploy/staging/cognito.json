@@ -1,0 +1,76 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "Zyra synthetic owner sign-in pilot for eu-west-2",
+  "Parameters": {
+    "DomainPrefix": {
+      "Type": "String",
+      "AllowedPattern": "zyra-staging-[a-z0-9]+(-[a-z0-9]+)*",
+      "MaxLength": 63
+    }
+  },
+  "Resources": {
+    "OwnerPool": {
+      "Type": "AWS::Cognito::UserPool",
+      "Properties": {
+        "UserPoolName": "zyra-staging-owners",
+        "UserPoolTier": "ESSENTIALS",
+        "DeletionProtection": "ACTIVE",
+        "AdminCreateUserConfig": { "AllowAdminCreateUserOnly": true },
+        "MfaConfiguration": "ON",
+        "EnabledMfas": ["SOFTWARE_TOKEN_MFA"],
+        "AccountRecoverySetting": {
+          "RecoveryMechanisms": [{ "Name": "admin_only", "Priority": 1 }]
+        },
+        "Policies": {
+          "SignInPolicy": { "AllowedFirstAuthFactors": ["PASSWORD"] },
+          "PasswordPolicy": {
+            "MinimumLength": 14,
+            "RequireLowercase": true,
+            "RequireUppercase": true,
+            "RequireNumbers": true,
+            "RequireSymbols": true,
+            "TemporaryPasswordValidityDays": 1
+          }
+        },
+        "UserPoolTags": { "Application": "Zyra", "Environment": "staging" }
+      }
+    },
+    "OwnerClient": {
+      "Type": "AWS::Cognito::UserPoolClient",
+      "Properties": {
+        "UserPoolId": { "Ref": "OwnerPool" },
+        "ClientName": "zyra-staging-owner-dashboard",
+        "GenerateSecret": true,
+        "SupportedIdentityProviders": ["COGNITO"],
+        "AllowedOAuthFlowsUserPoolClient": true,
+        "AllowedOAuthFlows": ["code"],
+        "AllowedOAuthScopes": ["openid"],
+        "CallbackURLs": ["https://reliable-patience-staging.up.railway.app/owner/api/auth/oidc/callback"],
+        "ExplicitAuthFlows": ["ALLOW_REFRESH_TOKEN_AUTH"],
+        "EnableTokenRevocation": true,
+        "PreventUserExistenceErrors": "ENABLED"
+      }
+    },
+    "OwnerDomain": {
+      "Type": "AWS::Cognito::UserPoolDomain",
+      "Properties": {
+        "UserPoolId": { "Ref": "OwnerPool" },
+        "Domain": { "Ref": "DomainPrefix" },
+        "ManagedLoginVersion": 2
+      }
+    },
+    "OwnerBranding": {
+      "Type": "AWS::Cognito::ManagedLoginBranding",
+      "Properties": {
+        "UserPoolId": { "Ref": "OwnerPool" },
+        "ClientId": { "Ref": "OwnerClient" },
+        "UseCognitoProvidedValues": true
+      }
+    }
+  },
+  "Outputs": {
+    "PoolId": { "Value": { "Ref": "OwnerPool" } },
+    "Issuer": { "Value": { "Fn::Sub": "https://cognito-idp.${AWS::Region}.amazonaws.com/${OwnerPool}" } },
+    "ClientId": { "Value": { "Ref": "OwnerClient" } }
+  }
+}

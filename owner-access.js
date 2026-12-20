@@ -22,7 +22,9 @@ async function withAccount(pool, accountId, operation) {
 
 export async function issueOwnerCode(pool, accountId) {
   return withAccount(pool, accountId, async (db) => {
-    const { rowCount } = await db.query("SELECT 1 FROM owner_memberships WHERE account_id = $1 LIMIT 1", [accountId]);
+    const { rowCount } = await db.query(`SELECT 1 FROM owner_accounts a WHERE a.id = $1 AND
+      (EXISTS (SELECT 1 FROM owner_memberships m WHERE m.account_id = a.id) OR
+       coalesce((to_jsonb(a)->>'business_setup_slots')::int, 0) > 0)`, [accountId]);
     if (!rowCount) throw new Error("Owner account has no business memberships");
     const code = randomBytes(32).toString("base64url");
     await db.query("DELETE FROM owner_login_codes WHERE account_id = $1", [accountId]);

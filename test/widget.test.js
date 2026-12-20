@@ -6,9 +6,11 @@ import vm from "node:vm";
 
 function element() {
   return {
-    style: {}, value: "", listeners: {}, classList: { add() {} },
+    style: {}, value: "", listeners: {}, attributes: {}, classList: { add() {} },
     addEventListener(event, handler) { this.listeners[event] = handler; },
     appendChild() {},
+    setAttribute(key, value) { this.attributes[key] = value; },
+    focus() { this.focused = true; },
   };
 }
 
@@ -39,7 +41,7 @@ async function boot(file, scriptOrigin, slug) {
     },
   });
   return {
-    requests,
+    requests, elements,
     async send(message) {
       const input = ids.get("input") || elements.find(({ type }) => type === "text");
       const button = ids.get("send") || elements.find(({ innerText }) => innerText === "Send");
@@ -72,4 +74,21 @@ test("demo uses its own origin and configurable business slug with a confirmatio
   assert.equal(demo.requests[0].businessSlug, "studio");
   assert.equal(demo.requests[1].confirmationToken, "quote-token");
   assert.equal(demo.requests[1].sessionId, demo.requests[0].sessionId);
+});
+
+test("widget chat can collapse and reopen without losing the session or pending quote", async () => {
+  const widget = await boot("widget.js", "https://staging.zyra.example", "clinic");
+  await widget.send("book");
+  const close = widget.elements.find((node) => node.innerText === "Close");
+  const launcher = widget.elements.find((node) => node.innerText === "Open chat");
+  const container = widget.elements.find((node) => node.attributes.role === "region");
+  close.listeners.click();
+  assert.equal(container.style.display, "none");
+  assert.equal(launcher.attributes["aria-expanded"], "false");
+  assert.equal(launcher.focused, true);
+  launcher.listeners.click();
+  assert.equal(container.style.display, "flex");
+  await widget.send("confirm");
+  assert.equal(widget.requests[1].confirmationToken, "quote-token");
+  assert.equal(widget.requests[1].sessionId, widget.requests[0].sessionId);
 });

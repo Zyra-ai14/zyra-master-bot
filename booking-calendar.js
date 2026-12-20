@@ -1,7 +1,7 @@
 import { normalizeTimeInput } from "./booking-dates.js";
+import { scheduleDays, approvedBlocks } from "./provider-schedule-rules.js";
 
 const minute = 60000;
-const weekdays = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
 const formatters = new Map();
 
 export function validDate(value) {
@@ -10,7 +10,7 @@ export function validDate(value) {
   return Number.isFinite(+parsed) && parsed.toISOString().slice(0, 10) === value;
 }
 
-function wallTime(instant, zone) {
+export function wallTime(instant, zone) {
   if (!formatters.has(zone)) {
     formatters.set(zone, new Intl.DateTimeFormat("sv-SE", {
       timeZone: zone, dateStyle: "short", timeStyle: "short", hourCycle: "h23",
@@ -19,7 +19,7 @@ function wallTime(instant, zone) {
   return formatters.get(zone).format(instant).replace(" ", "T");
 }
 
-function slotClock(date, zone) {
+export function slotClock(date, zone) {
   const noon = Date.parse(date + "T12:00Z");
   const offsets = new Set([-1, 0, 1].map((day) => {
     const sample = noon + day * 86400000;
@@ -44,8 +44,8 @@ function minuteOfDay(time) {
   return hours * 60 + minutes;
 }
 
-function openingPeriods(hours, date) {
-  const weekday = weekdays[new Date(date).getUTCDay()];
+export function openingPeriods(hours, date) {
+  const weekday = scheduleDays[new Date(date).getUTCDay()];
   const periods = hours?.[weekday];
   if (!Array.isArray(periods)) return [];
   const windows = periods.flatMap((period) => {
@@ -65,13 +65,49 @@ function openingPeriods(hours, date) {
   }, []);
 }
 
+const minuteLabel = (value) => `${String(Math.floor(value / 60)).padStart(2, "0")}:${String(value % 60).padStart(2, "0")}`;
+
+export function scheduleAllows(hours, blocks, date, local, duration) {
+  const end = local + duration;
+  if (hours != null && !openingPeriods(hours, date).some(([from, until]) => local >= from && end <= until)) return false;
+  const from = date + "T" + minuteLabel(local);
+  const until = date + "T" + minuteLabel(end);
+  return !blocks.some((block) => from < block.end && block.start < until);
+}
+
+export function storedIntervalFits(schedule, start, end, zone, blocks = approvedBlocks(schedule)) {
+  const first = Math.floor(start / minute) * minute;
+  const last = Math.floor((end - 1) / minute) * minute;
+  const localStart = Date.parse(wallTime(first, zone) + "Z");
+  const localEnd = Date.parse(wallTime(last, zone) + "Z");
+  if (localEnd - localStart === last - first) {
+    // Common case: the local clock is continuous. Check each calendar segment once.
+    const exclusive = localEnd + minute;
+    for (let current = localStart; current < exclusive;) {
+      const day = new Date(current).toISOString().slice(0, 10);
+      const midnight = Date.parse(day + "T00:00Z");
+      const boundary = Math.min(exclusive, midnight + 86400000);
+      if (!scheduleAllows(schedule.hours, blocks, day, (current - midnight) / minute, (boundary - current) / minute)) return false;
+      current = boundary;
+    }
+    return true;
+  }
+  // A clock change can repeat or skip local minutes. Inspect the actual elapsed minutes.
+  for (let instant = first; instant <= last; instant += minute) {
+    const local = wallTime(instant, zone);
+    if (!scheduleAllows(schedule.hours, blocks, local.slice(0, 10), minuteOfDay(local.slice(11)), 1)) return false;
+  }
+  return true;
+}
+
 export async function loadCatalog(db, businessId) {
   const { rows: services } = await db.query(
-    "SELECT id, name, description, price_cents, duration_minutes FROM services WHERE business_id = $1 AND is_active ORDER BY name, id",
+    `SELECT id, name, description, price_cents, duration_minutes, to_jsonb(s)->'aliases' AS aliases
+     FROM services s WHERE business_id = $1 AND is_active ORDER BY name, id`,
     [businessId]
   );
   const { rows: providers } = await db.query(
-    `SELECT p.id, p.name, ARRAY(SELECT s.name FROM provider_services ps
+    `SELECT p.id, p.name, to_jsonb(p)->'availability' AS availability, ARRAY(SELECT s.name FROM provider_services ps
        JOIN services s ON s.id = ps.service_id
        WHERE ps.provider_id = p.id AND s.business_id = p.business_id AND s.is_active
        ORDER BY s.name) AS services
@@ -82,7 +118,7 @@ export async function loadCatalog(db, businessId) {
 }
 
 export async function calendar(db, { business, service, date, providers, clientId, excludeId, now }) {
-  const periods = openingPeriods(business.booking_hours, date);
+  const periods = business.closure_dates?.includes(date) ? [] : openingPeriods(business.booking_hours, date);
   if (!periods.length || !providers.length) return () => [];
   const clock = slotClock(date, business.timezone);
   const { rows } = await db.query(
@@ -117,6 +153,7 @@ export async function calendar(db, { business, service, date, providers, clientI
       end: start !== null && duration > 0 ? start + duration * minute : null,
     };
   });
+  const approvedByProvider = new Map(providers.map((provider) => [provider.id, approvedBlocks(provider.availability)]));
   const available = (time) => {
     const local = minuteOfDay(time);
     const duration = Number(service.duration_minutes);
@@ -127,7 +164,9 @@ export async function calendar(db, { business, service, date, providers, clientI
     // Reject appointments spanning a local clock jump, including a repeated hour.
     const finalWallTime = new Date(Date.parse(date + "T" + time + "Z") + (duration - 1) * minute);
     if (clock(finalWallTime.toISOString().slice(11, 16)) !== end - minute) return [];
-    return providers.filter((provider) => !conflicts.some((row) => {
+    return providers.filter((provider) =>
+      scheduleAllows(provider.availability?.hours, approvedByProvider.get(provider.id), date, local, duration) &&
+      !conflicts.some((row) => {
       const sameResource = row.provider_id == null || String(row.provider_id) === String(provider.id) ||
         (clientId != null && String(row.client_id) === String(clientId));
       return sameResource && (row.end === null || (start < row.end && row.start < end));

@@ -2,10 +2,12 @@ import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { calendar, futureAppointment, loadCatalog } from "./booking-calendar.js";
 
-const businessFields = "id, name, timezone, locale, booking_hours, booking_currency";
+const businessFields = `id, name, timezone, locale, booking_hours, booking_currency,
+  to_jsonb(b)->'closure_dates' AS closure_dates, to_jsonb(b)->>'brand_accent' AS brand_accent`;
+const activeBusiness = "coalesce((to_jsonb(b)->>'assistant_active')::boolean, true)";
 const folded = (value) => typeof value === "string" ? value.trim().toLowerCase() : "";
 export const unique = (items, name) => {
-  const matches = items.filter((item) => folded(item.name) === folded(name));
+  const matches = items.filter((item) => [item.name, ...(item.aliases ?? [])].some((label) => folded(label) === folded(name)));
   return matches.length === 1 ? matches[0] : undefined;
 };
 
@@ -15,7 +17,7 @@ function configuredBusiness(business) {
 }
 
 export async function loadBookingBusiness(db, slug) {
-  const { rows: [business] } = await db.query(`SELECT ${businessFields} FROM businesses WHERE slug = $1`, [slug]);
+  const { rows: [business] } = await db.query(`SELECT ${businessFields} FROM businesses b WHERE slug = $1 AND ${activeBusiness}`, [slug]);
   return configuredBusiness(business);
 }
 
@@ -43,6 +45,7 @@ async function readAppointment(db, business, column, value, includeSnapshots = f
   const { rows: [row] } = await db.query(
     `SELECT b.id, b.client_id, b.provider_id, b.service, b.date::text AS date,
       left(b.time::text, 5) AS time, b.notes, b.status, b.zyra_reference,
+      coalesce(to_jsonb(b)->>'attendance_state','scheduled') AS attendance_state,
       b.booking_starts_at::text, b.booking_timezone,
       ${includeSnapshots ? "b.booking_ends_at::text, b.booking_duration_minutes, b.booking_price_cents, b.booking_price_currency," : ""}
       b.updated_at::text AS version, c.name, c.phone, p.name AS provider
@@ -105,7 +108,7 @@ export async function checkAvailability(db, business, draft, catalog, identity, 
 export async function commitBookingChange(db, tenant, details, clock, expiresAt, authorize) {
   if (!["book", "reschedule", "cancel"].includes(details.action)) throw new Error("Unsupported booking action");
   const { rows: [locked] } = await db.query(
-    `SELECT ${businessFields} FROM businesses WHERE id = $1 AND slug = $2 FOR UPDATE`,
+    `SELECT ${businessFields} FROM businesses b WHERE id = $1 AND slug = $2 AND ${activeBusiness} FOR UPDATE`,
     [tenant.id, tenant.slug]
   );
   const business = configuredBusiness(locked);
@@ -121,7 +124,7 @@ export async function commitBookingChange(db, tenant, details, clock, expiresAt,
     ? appointmentSnapshot(previous) === details.expectedSnapshot
     : isDeepStrictEqual(previous, details.previous));
   if (details.action !== "book" &&
-      (!snapshotMatches || !futureAppointment(previous, business.timezone, now) ||
+      (!snapshotMatches || previous.attendance_state !== "scheduled" || !futureAppointment(previous, business.timezone, now) ||
        ["cancelled", "canceled"].includes(folded(previous.status)))) {
     return { kind: "appointment-changed" };
   }

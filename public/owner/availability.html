@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Availability · Zyra</title>
+  <link rel="stylesheet" href="/owner/calendar.css">
+  <script type="module" src="/owner/availability.js"></script>
+</head>
+<body>
+<header class="top"><span class="brand">zyra<span>.</span></span><a href="/owner/">Back to calendar</a></header>
+<main class="availability-page">
+  <div class="heading"><div><h1>Availability</h1><p id="zone"></p></div>
+    <label>Business <select id="tenant"></select></label>
+  </div>
+  <p id="message" role="status" aria-live="polite"></p>
+  <ul id="conflicts" hidden></ul>
+  <section id="schedule" hidden>
+    <label>Provider <select id="provider"></select></label>
+    <h2>Working hours</h2>
+    <p>Appointments must fit within business opening hours.</p>
+    <form id="working-hours">
+      <label class="availability-check"><input id="inherit" type="checkbox"> Use business opening hours</label>
+      <div id="weekday-hours"></div>
+      <button class="primary" id="save-hours">Save working hours</button>
+    </form>
+    <h2>Blocked time and leave</h2>
+    <ul id="blocks"></ul>
+    <form id="new-block" hidden>
+      <label>Type <select id="block-kind"></select></label>
+      <div class="availability-inputs">
+        <label>From <input id="block-start-date" type="date" required></label>
+        <label id="start-time-label">Start time <input id="block-start-time" type="time"></label>
+        <label>Through <input id="block-end-date" type="date" required></label>
+        <label id="end-time-label">End time <input id="block-end-time" type="time"></label>
+      </div>
+      <button class="primary">Add blocked time or leave</button>
+    </form>
+  </section>
+  <section id="permissions" hidden>
+    <h2>Staff access</h2>
+    <label>Staff member <select id="member"></select></label>
+    <form id="customer-permissions">
+      <label class="availability-check"><input id="can_search_customers" type="checkbox"> Search customer names</label>
+      <label class="availability-check"><input id="can_view_customer_contact" type="checkbox"> View customer contact details</label>
+      <button>Save customer access</button>
+    </form>
+    <form id="provider-permissions">
+      <label class="availability-check"><input id="grant" type="checkbox"> Access this provider’s schedule</label>
+      <label class="availability-check"><input id="edit_hours" type="checkbox"> Change working hours</label>
+      <label class="availability-check"><input id="manage_blocks" type="checkbox"> Manage personal and blocked time</label>
+      <label class="availability-check"><input id="manage_leave" type="checkbox"> Request days off and holidays</label>
+      <label class="availability-check"><input id="approve_own_leave" type="checkbox"> Apply leave without approval</label>
+      <label id="attendance-grant" class="availability-check" hidden>
+        <input id="manage_attendance" type="checkbox"> Record attendance for this provider
+      </label>
+      <button>Save schedule access</button>
+    </form>
+  </section>
+  <section id="customers" hidden>
+    <h2>Customer search</h2>
+    <form id="customer-search">
+      <label>Search <input id="customer-query" type="search" minlength="2" maxlength="80" required autocomplete="off"></label>
+      <button>Search</button>
+    </form>
+    <ul id="customer-results"></ul>
+  </section>
+</main>
+</body>
+</html>

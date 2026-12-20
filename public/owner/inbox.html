@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Follow-up inbox · Zyra</title>
+  <link rel="stylesheet" href="/owner/calendar.css">
+  <script type="module" src="/owner/inbox.js"></script>
+</head>
+<body>
+<header class="top"><a class="brand" href="/owner/" aria-label="Zyra calendar">zyra<span>.</span></a><a href="/owner/">Back to calendar</a></header>
+<main class="availability-page">
+  <div class="heading"><h1>Follow-up inbox</h1>
+    <label>Business <select id="business" aria-label="Business"></select></label></div>
+  <p role="status" id="status">Loading inbox…</p>
+  <section id="controls" hidden>
+    <label class="availability-check"><input id="accepting" type="checkbox"> Accept follow-up requests in chat</label>
+    <button id="save" type="button">Save inbox setting</button>
+    <p>Requests expire after 30 days. Closing a request removes its enquiry and email from the inbox. Zyra does not send a reply.</p>
+  </section>
+  <section id="results" hidden><h2>Open requests</h2><ul id="requests" class="overview-bookings"></ul></section>
+</main>
+</body>
+</html>

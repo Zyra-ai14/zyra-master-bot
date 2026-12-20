@@ -1,9 +1,12 @@
+import { followUpNotice, recordHumanFollowUp } from "./human-follow-up.js";
+import { frontDeskAnswer, readPublicFrontDesk } from "./front-desk.js";
+import { ChatQuotaExceeded } from "./chat-admission.js";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
   checkAvailability, commitBookingChange, findClient, getAppointment, loadBookingBusiness, priceOf, quote, unique,
 } from "./booking-mutations.js";
-import { futureAppointment, loadCatalog, suggestTimes, validDate } from "./booking-calendar.js";
+import { futureAppointment, loadCatalog, suggestTimes, validDate, wallTime } from "./booking-calendar.js";
 import {
   extractDateFromText, extractTimeFromText, formatCustomerDate,
   formatTimeForHumans, normalizeTimeInput, resolveRelativeDateToIso,
@@ -16,12 +19,22 @@ const confirmation = /^(?:yes(?:,? please|,? confirm)?|confirm(?: (?:it|booking|
 const decline = /^(?:no(?:,? thanks)?|never mind|nevermind|start over|stop|(?:do not|don[’']t) book(?: it)?)[.!]?$/i;
 const repeat = /\b(?:same again|same as last time|book again|rebook)\b/i;
 const nextAvailable = /\b(?:next|first|earliest) available\b/i;
+const catalogInquiry = /\b(?:services?|price|cost|offer|who|hours|open|close)\b/i;
+const dayNames = { mon: "Monday", tue: "Tuesday", wed: "Wednesday", thu: "Thursday", fri: "Friday", sat: "Saturday", sun: "Sunday" };
 const clean = (value) => typeof value === "string" ? value.trim() : "";
 const folded = (value) => clean(value).toLowerCase();
 
 function phoneNumber(value) {
   const phone = clean(value).replace(/[\s().-]/g, "");
   return /^\+?\d{7,15}$/.test(phone) ? phone : "";
+}
+
+function maskPhoneSpans(message) {
+  // Preserve recognized date literals. Keep phone-like strings out of model input.
+  return message.replace(/\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}[./-]\d{1,2}[./-]\d{4}\b|\+?\d[\d ().-]{5,}\d/g, (value) => {
+    if (/^(?:\d{4}-\d{2}-\d{2}|\d{1,2}[./-]\d{1,2}[./-]\d{4})$/.test(value)) return value;
+    return value.replace(/\D/g, "").length >= 7 ? "[phone removed]" : value;
+  });
 }
 
 function customerName(value) {
@@ -32,10 +45,11 @@ function customerName(value) {
 }
 
 function mentioned(items, input) {
-  return [...items].sort((a, b) => b.name.length - a.name.length).find(({ name }) => {
-    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const terms = items.flatMap((item) => [item.name, ...(item.aliases ?? [])].map((label) => ({ item, label })));
+  return terms.sort((a, b) => b.label.length - a.label.length).find(({ label }) => {
+    const escaped = label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     return new RegExp("(?:^|[^\\p{L}\\p{N}])" + escaped + "(?=$|[^\\p{L}\\p{N}])", "iu").test(input);
-  });
+  })?.item;
 }
 
 function describe(draft, business) {
@@ -56,8 +70,10 @@ function showQuote(state, details, business) {
   const verb = details.action === "reschedule"
     ? `Move your appointment from ${describe(details.previous, business)} to`
     : "Book";
-  const contact = `${details.name}, ${details.phone}`;
-  const notes = details.notes ? ` Notes: ${details.notes}${/[.!?]$/.test(details.notes) ? "" : "."}` : "";
+  const contact = details.referenceContact ? "the customer on the original appointment" :
+    `${details.name}, phone ending in ${details.phone.slice(-4)}`;
+  const visibleNotes = !details.referenceContact && details.notes ? maskPhoneSpans(details.notes) : "";
+  const notes = visibleNotes ? ` Notes: ${visibleNotes}${/[.!?]$/.test(visibleNotes) ? "" : "."}` : "";
   return {
     reply: `${verb} ${describe(details, business)} for ${contact}. Duration: ${details.duration} minutes. Price: ${details.price}.${notes} Reply “confirm” to proceed.`,
     confirmationToken,
@@ -117,7 +133,7 @@ async function commit(db, business, slug, state, token, clock, message) {
   const { reference, business: confirmedBusiness } = result;
   const response = details.action === "cancel"
     ? "Your appointment has been cancelled."
-    : `Your appointment is ${details.action === "reschedule" ? "rescheduled" : "booked"} for ${describe(details, confirmedBusiness)} under ${details.name}. Your booking reference is ${reference}. Keep it private and use it to manage this booking.`;
+    : `Your appointment is ${details.action === "reschedule" ? "rescheduled" : "booked"} for ${describe(details, confirmedBusiness)}${details.referenceContact ? "" : " under " + details.name}. Your booking reference is ${reference}. Keep it private and use it to manage this booking.`;
   if (details.action === "book" && state.lastReference && state.lastReference !== reference) {
     state.multipleBookings = true;
   }
@@ -183,15 +199,13 @@ function updateDraft(draft, message, extracted, catalog, business, now) {
   updateNotes(draft, message, extracted.notes, business.timezone);
   if (draft.action !== "book") return;
   const name = customerName(extracted.name);
-  const validPhone = phoneNumber(extracted.phone);
   const contactText = message.replace(/\b(?:\d{4}-\d{2}-\d{2}|\d{1,2}[./-]\d{1,2}[./-]\d{4})\b/g, " ");
   const phonesInMessage = contactText.match(/\+?\d[\d ().-]{5,}\d/g) || [];
-  const phone = phonesInMessage.map(phoneNumber).find((value) => value && value === validPhone) ||
-    (phonesInMessage.length === 1 ? phoneNumber(phonesInMessage[0]) : "");
+  const phone = phonesInMessage.length === 1 ? phoneNumber(phonesInMessage[0]) : "";
   // A changed number requires the customer to supply the name for that number.
   if (phone && draft.phone && phone !== draft.phone) delete draft.name;
   if (phone) draft.phone = phone;
-  else if (clean(extracted.phone)) {
+  else if (phonesInMessage.length || clean(extracted.phone)) {
     delete draft.phone;
     delete draft.name;
   }
@@ -199,26 +213,57 @@ function updateDraft(draft, message, extracted, catalog, business, now) {
   else if (clean(extracted.name)) delete draft.name;
 }
 
-async function processTurn(db, business, slug, state, message, token, interpret, clock) {
+async function processTurn(db, business, slug, state, message, token, interpret, clock, frontDesk) {
   if (confirmation.test(message)) return commit(db, business, slug, state, token, clock, message);
   const now = clock();
-  delete state.pending;
   if (decline.test(message)) {
+    delete state.pending;
     delete state.draft;
     return reply("Okay. No changes were made.");
   }
 
   if (/\b(?:do not|don[’']t|never)\s+(?:cancel|reschedule|rearrange|move|change)\b/i.test(message)) {
+    delete state.pending;
     delete state.draft;
     return reply("Okay. No changes were made.");
   }
+  const informationalReply = (answer) => {
+    const pending = state.pending;
+    if (!pending || pending.until <= Date.now() || token !== pending.token) {
+      delete state.pending;
+      return reply(answer);
+    }
+    return { ...reply(answer), confirmationToken: pending.token };
+  };
   if (/^(?:what(?: are| time)?|when|are you|do you)\b.*\b(?:hours|open|close)\b/i.test(message)) {
-    const hours = Object.entries(business.booking_hours || {})
+    const hours = Object.entries(dayNames).map(([day, label]) => [label, business.booking_hours?.[day]])
       .filter(([, periods]) => Array.isArray(periods) && periods.length)
       .map(([day, periods]) => `${day}: ${periods.filter(Array.isArray).map((period) => period.join(" to ")).join(", ")}`)
-      .join("; ");
-    return reply(hours ? `Opening hours (${business.timezone}): ${hours}.` : "Please contact the business for opening hours.");
+      .join("\n");
+    const requested = extractDateFromText(message);
+    const day = requested && resolveRelativeDateToIso(requested, business.timezone, business.locale, new Date(now));
+    if (day && business.closure_dates?.includes(day)) {
+      return informationalReply(`The business is closed on ${formatCustomerDate(day, business.locale)}.`);
+    }
+    const today = wallTime(now, business.timezone).slice(0, 10);
+    const upcoming = (business.closure_dates ?? []).filter((date) => date >= today).slice(0, 3);
+    const closures = upcoming.length ? "\n\nUpcoming closures: " + upcoming.map((date) => formatCustomerDate(date, business.locale)).join("; ") + "." : "";
+    return informationalReply(hours ? `Opening hours (${business.timezone}):\n${hours}${closures}` : "Please contact the business for opening hours.");
   }
+  if (frontDesk) {
+    const bookingIntent = nextAvailable.test(message) || repeat.test(message) ||
+      /\b(?:book(?:ing)?|appointment|schedule|reschedule|rearrange|cancel|move|availability|available|slot)\b/i.test(message) ||
+      Boolean(extractTimeFromText(message) || extractDateFromText(message));
+    const desk = await readPublicFrontDesk(db, business.id);
+    const answer = frontDeskAnswer(desk, message, { bookingIntent, bookingReference: uuid.test(message),
+      catalogInquiry: !state.draft && catalogInquiry.test(message) });
+    if (answer) return informationalReply(answer);
+  }
+  const managementQuestion = /^(?:how (?:do|can|should) (?:i|we)|what (?:if|happens if)|can you explain|do you charge)\b.*\b(?:cancel|cancellation|reschedule|rescheduling|rearrange|move (?:my|an|a|the) appointment)\b/i;
+  if (managementQuestion.test(message)) {
+    return informationalReply("To cancel or move an appointment, say what you’d like to do and include the booking reference. I’ll show you the change before you confirm.");
+  }
+  delete state.pending;
   const references = [...new Set((message.match(new RegExp(uuid.source, "gi")) || []).map(folded))];
   if (references.length > 1) return reply("Please provide only the booking reference for the appointment you want to manage.");
   const catalog = await loadCatalog(db, business.id);
@@ -240,17 +285,26 @@ async function processTurn(db, business, slug, state, message, token, interpret,
   let extracted;
   try {
     if (latest && draft.action !== "cancel") extracted = await interpret({
-      message: destination, action: draft.action, knownFields: Object.keys(draft),
+      message: maskPhoneSpans(destination), action: draft.action, knownFields: Object.keys(draft),
       services: catalog.services.map(({ name }) => name),
       providers: catalog.providers.map(({ name }) => name),
       timezone: business.timezone, locale: business.locale,
     });
-  } catch {
+  } catch (error) {
+    if (error instanceof ChatQuotaExceeded) {
+      return { ...reply("The chat is temporarily unavailable. Please try again later."), httpStatus: 429 };
+    }
     return { ...reply("I couldn’t read that message. Please send it again."), httpStatus: 503 };
   }
 
   if ((draft.action !== "book" || draft.repeat) && (suppliedReference || !draft.reference)) {
-    const targetSpecified = draft.action === "cancel" && (extractDateFromText(latest) || extractTimeFromText(latest));
+    if (draft.action === "cancel") {
+      const date = extractDateFromText(latest);
+      const time = extractTimeFromText(latest);
+      if (date) draft.targetDate = date;
+      if (time) draft.targetTime = time;
+    }
+    const targetSpecified = draft.action === "cancel" && Boolean(draft.targetDate || draft.targetTime);
     const reference = suppliedReference || (!state.multipleBookings && !targetSpecified ? state.lastReference : undefined);
     state.draft = draft;
     if (!reference) {
@@ -262,9 +316,20 @@ async function processTurn(db, business, slug, state, message, token, interpret,
       delete draft.reference;
       return reply("I couldn’t verify an active appointment with that reference. Please check the reference.");
     }
+    if (targetSpecified) {
+      const zone = appointment.booking_timezone || business.timezone;
+      const dateMatches = !draft.targetDate ||
+        resolveRelativeDateToIso(draft.targetDate, zone, business.locale, new Date(now)) === appointment.date;
+      const timeMatches = !draft.targetTime || normalizeTimeInput(draft.targetTime) === normalizeTimeInput(appointment.time);
+      if (!dateMatches || !timeMatches) {
+        delete state.draft;
+        return reply("The date or time you gave doesn’t match that booking reference. Please check both and ask to cancel again.");
+      }
+    }
     Object.assign(draft, {
       reference: draft.repeat ? undefined : reference,
       repeat: false,
+      referenceContact: true,
       service: appointment.service,
       provider: appointment.provider || undefined,
       name: customerName(appointment.name),
@@ -274,7 +339,7 @@ async function processTurn(db, business, slug, state, message, token, interpret,
     });
   }
   const previous = await getAppointment(db, business, draft.reference);
-  if (draft.action !== "book" && (!futureAppointment(previous, business.timezone, now) || cancelled(previous?.status))) {
+  if (draft.action !== "book" && (!futureAppointment(previous, business.timezone, now) || cancelled(previous?.status) || previous?.attendance_state !== "scheduled")) {
     delete state.draft;
     return reply("The original appointment is no longer active.");
   }
@@ -283,7 +348,7 @@ async function processTurn(db, business, slug, state, message, token, interpret,
     return reply("Please contact the business to verify the customer details on this appointment.");
   }
 
-  if (!state.draft && /\b(?:services?|price|cost|offer|who|hours|open|close)\b/i.test(message) &&
+  if (!state.draft && catalogInquiry.test(message) &&
       !nextAvailable.test(message) && !/\b(?:book|schedule)\b/i.test(message)) {
     const service = unique(catalog.services, extracted?.service) || mentioned(catalog.services, message);
     const provider = mentioned(catalog.providers, message);
@@ -292,13 +357,13 @@ async function processTurn(db, business, slug, state, message, token, interpret,
       const staff = catalog.providers.filter(({ services }) => services.includes(item.name)).map(({ name }) => name);
       return `${item.name}: ${priceOf(item, business) || "price unavailable"}, ${item.duration_minutes} minutes${staff.length ? " with " + staff.join(", ") : ""}.`;
     });
-    return reply(list.join(" ") || "No matching services are available.");
+    return reply(list.length > 1 ? list.map((item) => "• " + item).join("\n") : list[0] || "I couldn’t find a matching service.");
   }
 
   updateDraft(draft, destination, extracted || {}, catalog, business, now);
   if (!state.draft && !draft.service && !draft.date && !draft.time && !draft.provider && !draft.name &&
       !draft.phone && !/\b(?:book|appointment|schedule)\b/i.test(message)) {
-    return reply(`Welcome to ${business.name}. I can help you book, reschedule or cancel an appointment, or check services and opening hours.`);
+    return reply(`Hi! I’m the assistant for ${business.name}. I can help with appointments, services and opening hours. What can I help you with?`);
   }
   state.draft = draft;
   if (nextAvailable.test(message)) draft.nextAvailable = true;
@@ -309,7 +374,7 @@ async function processTurn(db, business, slug, state, message, token, interpret,
   if (!draft.time && !draft.nextAvailable) missing.push("appointment time");
   if (!draft.name) missing.push("name");
   if (!draft.phone) missing.push("phone number");
-  if (missing.length) return reply(`Please provide your ${missing.join(", ")}.`);
+  if (missing.length) return reply(`To continue, I’ll need your ${missing.join(", ")}.`);
 
   const identity = previous ? { clientId: previous.client_id } : await findClient(db, business, draft);
   if (identity.ambiguous) return reply("Please contact the business to verify your customer details.");
@@ -337,7 +402,7 @@ async function processTurn(db, business, slug, state, message, token, interpret,
   return showQuote(state, quote(draft, business, service, provider, previous), business);
 }
 
-export function createBookingChat({ pool, interpret, notify, clock = Date.now }) {
+export function createBookingChat({ pool, interpret, notify, clock = Date.now, frontDesk = false, humanFollowUp = false }) {
   // Bound local pool pressure while model requests hold a database connection.
   const active = new Set();
   return async (req, res) => {
@@ -345,7 +410,8 @@ export function createBookingChat({ pool, interpret, notify, clock = Date.now })
     const message = clean(req.body?.message);
     const slug = clean(req.body?.businessSlug) || "demo";
     const sessionId = clean(req.body?.sessionId);
-    if (!message || message.length > 3000 || slug.length > 150 || !sessionPattern.test(sessionId)) {
+    const followUp = req.body?.followUp;
+    if ((!message && !followUp) || (followUp && (!humanFollowUp || message)) || message.length > 3000 || slug.length > 150 || !sessionPattern.test(sessionId)) {
       return res.status(400).json(reply("Please provide a valid chat session and a message of up to 3,000 characters."));
     }
 
@@ -380,16 +446,26 @@ export function createBookingChat({ pool, interpret, notify, clock = Date.now })
       const state = session.state.businessId === String(business.id)
         ? session.state : { businessId: String(business.id) };
       const token = clean(req.body.confirmationToken);
-      outcome = await processTurn(db, business, slug, state, message, token, interpret, clock);
+      outcome = followUp ? await recordHumanFollowUp(db, business.id, sessionId, followUp) :
+        await processTurn(db, business, slug, state, message, token, interpret, clock, frontDesk);
+      if (humanFollowUp && !followUp && req.body.widget === true &&
+          (await db.query("SELECT 1 FROM business_front_desk WHERE business_id=$1 AND enabled AND accept_follow_up", [business.id])).rowCount) {
+        outcome.followUpNotice = followUpNotice;
+      }
       await db.query(
         `UPDATE zyra_chat_sessions SET state = $3, expires_at = clock_timestamp() + interval '30 minutes'
          WHERE business_slug = $1 AND session_id = $2`,
         [slug, sessionId, JSON.stringify(state)]
       );
       await db.query("COMMIT");
+      if (business.brand_accent && /^#[0-9a-f]{6}$/i.test(business.brand_accent)) {
+        outcome.brand = { name: business.name, accent: business.brand_accent };
+      } else if (req.body?.widget === true) {
+        outcome.brand = { name: business.name };
+      }
     } catch (error) {
       if (db) await db.query("ROLLBACK").catch(() => {});
-      if (process.env.NODE_ENV !== "test") console.error("Booking transaction failed", error?.code || "internal");
+      if (process.env.NODE_ENV !== "test") console.error("Booking transaction failed", /^[A-Z0-9]{5}$/.test(error?.code ?? "") ? error.code : "internal");
       return res.status(500).json(reply("Something went wrong. Please try again."));
     } finally {
       active.delete(key);

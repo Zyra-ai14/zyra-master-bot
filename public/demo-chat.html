@@ -127,7 +127,7 @@
       if (response.ok) confirmationToken = data.confirmationToken;
       addMessage(data.reply, "bot");
     } catch (error) {
-      addMessage("Something went wrong.", "bot");
+      addMessage("I couldn’t get a reply. Check your connection and try again.", "bot");
     } finally {
       sending = false;
       send.disabled = false;

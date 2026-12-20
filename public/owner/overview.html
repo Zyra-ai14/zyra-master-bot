@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Overview · Zyra</title>
+  <link rel="stylesheet" href="/owner/calendar.css">
+  <script type="module" src="/owner/overview.js"></script>
+</head>
+<body>
+<header class="top"><a class="brand" href="/owner/" aria-label="Zyra calendar">zyra<span>.</span></a><a id="account" href="/owner/">Back to calendar</a></header>
+<main class="overview-page">
+  <div class="heading">
+    <div><h1>Overview</h1><p id="context"></p></div>
+    <label id="business-field" hidden>Business <select id="business" aria-label="Business"></select></label>
+  </div>
+  <nav class="workspace-tabs" aria-label="Workspace"><span aria-current="page">Overview</span><a id="calendar-link" href="/owner/">Calendar</a></nav>
+  <p id="status" class="view-state" role="status">Loading overview…</p>
+  <button id="retry" type="button" hidden>Try again</button>
+  <div id="summary" hidden>
+    <div class="overview-grid">
+      <section class="overview-panel">
+        <h2>Appointments today</h2>
+        <p id="today-count" class="overview-number"></p>
+        <p>Recorded appointments, including cancellations.</p>
+      </section>
+      <section class="overview-panel">
+        <h2>Customer activity</h2>
+        <p id="customers-count" class="overview-number"></p>
+        <p>Different customers with a non-cancelled appointment in the previous 30 days.</p>
+      </section>
+      <section class="overview-panel">
+        <h2>Today’s attendance</h2>
+        <p id="attendance-note"></p>
+        <dl id="attendance" class="overview-states"></dl>
+      </section>
+      <section class="overview-panel overview-upcoming">
+        <div class="heading"><div><h2>Coming up</h2><p>Next seven business-local calendar days</p></div></div>
+        <ul id="upcoming" class="overview-bookings"></ul>
+      </section>
+    </div>
+  </div>
+</main>
+</body>
+</html>

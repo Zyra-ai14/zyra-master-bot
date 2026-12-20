@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Communications · Zyra</title>
+  <link rel="stylesheet" href="/owner/calendar.css">
+  <script type="module" src="/owner/communications.js"></script>
+</head>
+<body>
+<header class="top"><span class="brand">zyra<span>.</span></span><a href="/owner/">Back to calendar</a></header>
+<main class="availability-page">
+  <div class="heading"><div><h1>Communications</h1><p>Simulation only. Customers receive no messages.</p></div>
+    <label>Business <select id="business"></select></label></div>
+  <p id="status" role="status" aria-live="polite"></p>
+  <div id="workspace" hidden>
+    <form id="settings">
+      <section>
+        <h2>Delivery settings</h2>
+        <p id="timezone"></p>
+        <div class="availability-inputs">
+          <label>Channel <select id="channel"><option value="sms">SMS</option><option value="email">Email</option></select></label>
+          <label>First delivery hour <input id="start-hour" type="number" min="0" max="23" required></label>
+          <label>End hour <input id="end-hour" type="number" min="1" max="24" required></label>
+          <label>History days <input id="history-days" type="number" min="7" max="90" required></label>
+        </div>
+        <p>The local delivery window applies to reminders and marketing. Booking changes can be simulated immediately.</p>
+        <div id="rules"></div>
+        <button id="save" class="primary">Save communication settings</button>
+      </section>
+    </form>
+    <form id="campaign">
+      <section>
+        <h2>Simulate a retention campaign</h2>
+        <label>Business-local delivery time <input id="campaign-at" type="datetime-local" required></label>
+        <label class="availability-check"><input id="campaign-confirm" type="checkbox" required> Queue a simulation for marketing-consented customers</label>
+        <button class="primary">Queue simulation</button>
+      </section>
+    </form>
+    <section>
+      <h2>Delivery history</h2>
+      <button id="refresh-history" type="button">Refresh history</button>
+      <ul id="delivery-history"></ul>
+    </section>
+  </div>
+</main>
+</body>
+</html>

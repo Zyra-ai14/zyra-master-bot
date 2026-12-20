@@ -188,7 +188,295 @@ Public release remains gated on the mandatory controls above, including database
 ### Managed owner sign-in checklist
 
 - [x] Local tests verify signed ID tokens, PKCE S256, nonce, state, one-time callback use and explicit issuer/subject membership.
-- [ ] Select and configure the organisation identity provider on staging. Verify the exact issuer, callback origin and client settings.
+- [x] Select Amazon Cognito Essentials in London for the staging proof of fit.
+- [ ] Confirm AWS account and costs, provision the [Cognito staging pilot](COGNITO_STAGING_PILOT.md), and verify live discovery, exact issuer, callback origin and client settings.
 - [ ] Apply the managed identity migration and link only synthetic accounts by verified issuer and subject.
-- [ ] Run live staging checks for sign-in, tenant access, staff permissions, logout and unlink revocation. Verify the pilot login-code policy for the managed environment.
+- [ ] Run live staging checks for invitation redemption, mandatory TOTP, operator recovery, tenant access, staff permissions, logout and unlink revocation. Confirm pilot login codes stay disabled.
 - [ ] Verify production launch requirements independently. In particular, PostgreSQL certificate and hostname verification remain mandatory and open.
+
+### PostgreSQL server identity and chat admission rollout
+
+Local verification passed all 49 tests on disposable PostgreSQL 18.7 with mocked model calls. A separate real PostgreSQL TLS rehearsal accepted a trusted matching certificate and rejected both a wrong hostname and an untrusted certificate. Admission tests exercised competing pools, a quota-store outage, exhausted request and model limits, and confirmed that the model ceiling does not block a valid confirmation while request capacity remains.
+
+**Verify the Railway certificate separately.** Obtain the trusted CA or chain and certificate-matching database hostname from the staging database operator or Railway's documented configuration. Use the current private staging database target. A certificate inspected from an unverified connection is insufficient as a trust source. If the certificate does not cover the private hostname, leave this gate open until the database has a trusted certificate for the intended endpoint. Never substitute encrypted-only transport for the launch check.
+
+Set `DATABASE_SSL=verify-full` in the staging backend only after the connection settings are ready. If the provider's root is private, supply its trusted PEM chain in `DATABASE_SSL_CA`. Otherwise Node uses its normal root trust store. Keep the verified hostname in the authority portion of `DATABASE_URL` and remove host, port, and TLS query overrides. The backend must establish a verified connection before listening in this mode. For a read-only check before enabling the setting on the service, run from the reviewed application checkout in the private staging environment with the trusted CA already available and the staging database target verified.
+
+```sh
+DATABASE_SSL=verify-full node --input-type=module <<'JS'
+import pg from "pg";
+import { databaseConnectionOptions } from "./database-connection.js";
+
+const pool = new pg.Pool({ ...databaseConnectionOptions(process.env), connectionTimeoutMillis: 5000 });
+try {
+  const { rows: [transport] } = await pool.query(
+    "SELECT ssl, version FROM pg_stat_ssl WHERE pid = pg_backend_pid()"
+  );
+  if (!transport?.ssl) throw new Error("TLS required");
+  console.log("PASS: verified PostgreSQL TLS " + transport.version);
+} catch (error) {
+  console.error("FAIL: PostgreSQL TLS check", /^[A-Z0-9_]+$/.test(error?.code ?? "") ? error.code : "verification_failed");
+  process.exitCode = 1;
+} finally {
+  await pool.end();
+}
+JS
+```
+
+For chat admission, take the staging backup and apply [the additive counter migration](db/chat-admission.sql) before setting the flags. Set both `CHAT_REQUESTS_PER_MINUTE` and `CHAT_MODEL_CALLS_PER_UTC_DAY` to positive limits chosen for staging. Use the same values on all replicas. Requests share a fixed UTC-minute window. Model calls share a UTC-day window. A reservation is charged before a provider call and remains charged if the call fails, so outages do not permit unmetered retry bursts. While enabled, the model payload has a 16 KiB serialized input bound and a 384 completion-token ceiling. Verify the configured model supports the completion-token setting. These controls bound chat model usage for this database. Provider-level limits and public ingress enforcement remain mandatory for launch.
+
+The shared caps apply across all businesses in the same deployment, so one busy tenant can consume shared capacity. Validate synthetic chat across both staging businesses, rejection under deliberately low limits, and calendar and owner API availability. Confirm Cloud or Railway ingress limits before using a public business. The counter table stores only the window, counter type, and count. It stores no customer identifiers.
+
+For staging rollback, remove both admission variables together and leave the additive table in place. If TLS validation blocks startup, restore the prior staging service configuration only for the isolated pilot and keep verified TLS marked as outstanding. Document which settings were active during each live check.
+
+The repository inventory found chat confirmations and owner confirmations as the two application calendar writers, both calling `commitBookingChange`. The function locks the business and rechecks current availability before writes. Hosting jobs, manual SQL and any external writable integrations still require inventory before public launch.
+
+### Operator verification on the deployed staging backend
+
+Use Railway's SSH action for `faithful-love / staging / reliable-patience`. The [read-only probe](scripts/staging-postgres-tls-check.js) authenticates only after verified TLS, requires the exact private Postgres-iCy9 target and prints only TLS status or a sanitized error code. It can be pasted into the deployed backend as a Node ESM heredoc from the application working directory, without deploying the script. Use the existing Node installation path if it is missing from PATH. The probe accepts the already-configured trusted `STAGING_DATABASE_CA` or `DATABASE_SSL_CA`, otherwise it uses Node's normal trust store. It strips database URL query overrides for the probe only. If verification succeeds, clean up any such overrides before enabling the runtime setting. If the provider CA is unavailable or the private hostname does not match, obtain the CA or matching private certificate from the database operator. The server's presented leaf certificate is not a trust source.
+
+The staging operator ran the strict Railway SSH probe against private Postgres-iCy9. Node returned `SELF_SIGNED_CERT_IN_CHAIN` before establishing a verified database session. The trusted CA chain and private hostname coverage remain unverified. Obtain the trust anchor through the authenticated database operator or provider channel before retrying.
+
+On 19 December 2026 at 22:32, the operator submitted a Railway support request for the trusted PostgreSQL CA chain, private hostname certificate coverage and the recommended strict TLS configuration. Status is Awaiting Railway Response.
+
+Railway’s automated response reported that the default PostgreSQL service does not provide a downloadable trusted CA chain, recommended a custom PostgreSQL image for full certificate and hostname verification, and stated that private network traffic is encrypted with WireGuard. The operator requested human confirmation at 22:35 on 19 December 2026. Status is Awaiting Railway Response. WireGuard transport encryption does not establish verified PostgreSQL server identity for Zyra. No infrastructure changes or database migration were authorized. Keep the verified TLS gate open while confirming the least disruptive supported option with Railway.
+
+At approximately 12:13 UK time on 20 December 2026, the operator checked both support cases. Neither had a human response. The Railway case remains open for the staging PostgreSQL trust chain, private hostname and supported rotation procedure. The AWS case remains open for Cognito Essentials eligibility in London under the existing project-based Free plan. Keep Cognito provisioning and the verified PostgreSQL TLS gate pending.
+
+Railway’s public SSL Postgres template source documents a volume-local public `root.crt` and a server certificate covering the private Railway domain in the current image. This establishes a candidate path for the existing database. The deployed image, effective paths, CA and SAN still need to be checked in the authenticated staging database container. [Railway Postgres SSL image](https://github.com/railwayapp-templates/postgres-ssl#certificates)
+
+Use Railway SSH for `faithful-love / staging / Postgres-iCy9`. The following checks the running PostgreSQL configuration over the local Unix socket, then checks public certificate metadata. If the existing socket access or certificate reads fail, stop and record the error. Do not change authentication, permissions, services or certificates.
+
+```bash
+(
+  set -eu
+  if [ "${RAILWAY_PROJECT_NAME:-}" != faithful-love ] ||
+     [ "${RAILWAY_ENVIRONMENT_NAME:-}" != staging ] ||
+     [ "${RAILWAY_SERVICE_NAME:-}" != Postgres-iCy9 ] ||
+     [ "${RAILWAY_PRIVATE_DOMAIN:-}" != postgres-icy9.railway.internal ]; then
+    echo 'Stopped: wrong Railway service or private hostname.' >&2
+    exit 1
+  fi
+
+  host=postgres-icy9.railway.internal
+  if ! settings=$(PGCONNECT_TIMEOUT=5 psql -X -w -h /var/run/postgresql \
+    -p 5432 -U "${POSTGRES_USER:-postgres}" -d railway \
+    -At -F '|' -v ON_ERROR_STOP=1 -c "
+      SELECT current_setting('ssl'), current_setting('data_directory'),
+             current_setting('ssl_cert_file'), current_setting('ssl_ca_file')
+    " 2>/dev/null); then
+    echo 'Stopped: PostgreSQL local socket inspection failed.' >&2
+    exit 1
+  fi
+  IFS='|' read -r ssl data_dir cert_path client_ca <<< "$settings"
+  if [ "$ssl" != on ] || [ -z "$data_dir" ] || [ -z "$cert_path" ]; then
+    echo 'Stopped: active PostgreSQL TLS configuration is incomplete.' >&2
+    exit 1
+  fi
+  case "$cert_path" in /*) ;; *) cert_path="$data_dir/$cert_path" ;; esac
+  ca_path="$(dirname -- "$cert_path")/root.crt"
+
+  printf 'SSL: %s\nServer cert: %s\nClient CA setting: %s\nCandidate server CA: %s\n' \
+    "$ssl" "$cert_path" "${client_ca:-unset}" "$ca_path"
+  leaf=$(openssl x509 -in "$cert_path" -noout -subject -issuer -dates -ext subjectAltName)
+  printf '%s\n' "$leaf"
+  if ! printf '%s\n' "$leaf" | grep -q 'DNS:'; then
+    echo 'Stopped: server certificate has no DNS subject alternative name.' >&2
+    exit 1
+  fi
+  ca=$(openssl x509 -in "$ca_path" -noout -subject -issuer -dates \
+    -fingerprint -sha256 -ext basicConstraints)
+  printf '%s\n' "$ca"
+  if ! printf '%s\n' "$ca" | grep -q 'CA:TRUE'; then
+    echo 'Stopped: root.crt is not marked as a CA.' >&2
+    exit 1
+  fi
+  openssl verify -no-CAfile -no-CApath -no-CAstore -trusted "$ca_path" \
+    -purpose sslserver -verify_hostname "$host" "$cert_path"
+  echo 'PASS: staging certificate files verify for postgres-icy9.railway.internal.'
+)
+```
+
+The server-side `ssl_ca_file` setting controls validation of client certificates. Use the image-documented CA only after confirming provenance and successful verification against the active certificate. Obtain only its public PEM from the authenticated container and match the SHA-256 fingerprint before using it as a process-scoped CA for the existing backend SSH probe. The live probe remains mandatory because the certificate on disk may differ from the one the running server presents. If the private hostname is absent, or the CA is missing or untrusted, leave the gate open. Confirm the supported CA rotation procedure before persisting any runtime configuration. Never export private keys or bootstrap trust from the certificate presented by an unverified network connection.
+
+
+### Staging PostgreSQL certificate inspection evidence
+
+At 12:24 UK time on 20 December 2026, the operator reported a successful authenticated inspection over Railway SSH on `faithful-love / staging / Postgres-iCy9`. PostgreSQL reported SSL on. The configured server certificate was `/var/lib/postgresql/data/certs/server.crt`. The server certificate contained DNS SANs `localhost` and `postgres-icy9.railway.internal`. The adjacent `root.crt` had `CA:TRUE`, and OpenSSL verified the server certificate for the private hostname against that CA.
+
+CA SHA-256 fingerprint
+
+```text
+C0:3D:0B:ED:EF:73:8D:11:DA:86:69:1F:5D:3F:59:8E:AF:20:EB:FE:08:69:76:66:45:02:76:52:41:25:F8:72
+```
+
+The reported pass covers the certificate files on disk. Retrieve the single public CA certificate over authenticated database SSH, check the fingerprint again on the backend, and use it only for the one-off strict read-only probe against the private endpoint. The probe must verify the peer chain and hostname before PostgreSQL authentication. Keep migration and deployment blocked pending the live backend PASS. No infrastructure change was made.
+
+### Public ingress and provider spend acceptance
+
+Before public release, verify the chosen edge limit for `POST /chat` ahead of JSON parsing and database access. Confirm the public Railway origin cannot bypass the edge policy. If the origin remains directly reachable, configure equivalent enforcement there before closing the gate. Check the widget on each allowed site, shared-network traffic, spoofed forwarding headers, and the expected bounded 429 response using synthetic requests. Browser origin configuration is separate from request limiting. The application enforces its shared admission budget on direct chat POSTs before JSON parsing when enabled. It bounds outstanding admission checks per replica and also counts malformed POSTs that pass the origin check. Browser preflights consume no admission slots. This is a backstop for direct-origin handling. Edge capacity and protection of the database admission path remain part of live acceptance.
+
+Verify the OpenAI key is scoped to the staging project before testing. In that project, record the configured model, permitted models, request/token rates and project budget. Treat budget alerts as notifications unless the provider explicitly enforces a cutoff. The application reserves each model call in the database and caps the serialized payload and completion tokens. Estimate the maximum model cost using the provider's prices and tokenization for the selected model, with a margin for prompt overhead. Set the application quota from the approved spending envelope and account for any other callers sharing the provider project. Confirm quota exhaustion in a synthetic staging rehearsal, including that a previously quoted confirmation still succeeds while chat request capacity remains. Do not record or rotate the key as part of reviewing the settings.
+
+Local HTTP privacy regression passed in the full 50-test PostgreSQL 18.7 suite. Malformed and oversized payloads return bounded, uncacheable errors without reflecting submitted data. Chat reflects only allowed origins when an allowlist is configured. Owner parser errors keep the owner page's security headers. Hosted edge logs, retention, direct-origin protections, and provider spend settings remain separate launch gates.
+
+The full suite increased from 50 to 51 passing tests on disposable PostgreSQL 18.7. Direct chat POSTs hit the configured shared limit before body parsing, and a per-replica ceiling bounds outstanding admission checks. Cross-site owner writes are rejected before parsing. The database-backed quota test still passed across separate pools, including valid confirmation after the model quota was exhausted. Live edge, spend and database identity gates remain open.
+
+### Calendar export and change history acceptance
+
+- [x] Disposable PostgreSQL regression verified owner export, date and provider filters, optional cancelled rows, legacy intervals, formula neutralization, and denial to staff, unauthenticated users and other tenants.
+- [x] Disposable PostgreSQL regression verified audit history order and its limited response fields, plus staff, anonymous and cross-tenant denial. Calendar reads recheck live session and membership in the same query as data retrieval.
+- [ ] Verify CSV download and change history with synthetic staging accounts after an approved deployment. Confirm the private-data policy covers downloaded calendar files. No new database migration is required for these two features.
+
+### Provider availability and customer access rollout
+
+The [provider availability migration](db/provider-availability.sql) adds inherited provider schedule defaults, owner-only customer-access defaults, and tenant-constrained provider grants. It does not rewrite booking rows. Leave `PROVIDER_SCHEDULES_ENABLED` unset during migration and backend rollout. The startup schema check keeps provider tools disabled if any required object is unavailable.
+
+- [x] All 55 automated tests passed on disposable PostgreSQL 18.7. Verification included legacy schema compatibility, cross-tenant and cross-provider denial, grant revocation, contact/search separation, pending and immediate leave, approval conflict recovery, recurring windows, inherited hours, local clock boundaries, and simultaneous chat confirmation and schedule changes across separate pools. A stale owner reschedule preview was rejected after a provider block was applied.
+- [x] Mocked Chromium at 390 px verified provider hours editing, owner-only approval and permissions controls, conflict links, and the inclusive-to-exclusive holiday date conversion.
+- [ ] Review and approve the staging rollout. Drain any writers running revisions without provider availability enforcement before accepting approved overrides. Back up the staging database, apply the migration, deploy the reviewed backend, and verify all booking writers before enabling provider tools.
+- [ ] Use two synthetic tenants, two provider-linked staff accounts and an owner to verify grant boundaries, customer permissions, mobile editing, conflicts and owner approval. Verify chat and owner booking confirmations against the active schedule and replay one stale quote. Keep the provider dashboard's schedule permission grants separate from booking mutation privileges.
+- [ ] For rollback, disable provider tools first. The existing schedule rules remain enforced by compatible booking code. Before reverting to a revision that predates schedule enforcement, reconcile active overrides and future bookings under an explicit staging rollback decision. Keep the additive schema unless separately authorized to remove it.
+
+The existing PostgreSQL certificate, public ingress, provider spend and live Cognito gates remain open. No hosted migration, provisioning or deployment was part of this implementation.
+
+#### Approved staging cutover and recovery
+
+The operator approved the additive migration and a staging-only deployment. This does not authorize a TLS exception. The last hosted strict probe returned `SELF_SIGNED_CERT_IN_CHAIN`; trust and hostname coverage are still awaiting Railway confirmation. No authenticated Railway access is available in the development workspace. The remote `staging` branch was observed at `7f0cc24` before cutover preparation. Verify the active Railway deployment independently before any write.
+
+1. In `faithful-love / staging / reliable-patience`, rerun the strict read-only SSH probe after obtaining the trusted certificate chain and certificate-matching private hostname for `Postgres-iCy9`. Record only the PASS line or sanitized failure. Confirm `DATABASE_URL` references that staging service and the backend points to the staging branch. Keep provider tools disabled.
+2. Run [the read-only provider preflight](db/staging-provider-preflight.sql) through the verified connection. Expect `railway`, `public`, TLS, both expected synthetic fixtures, the owner schema, and the provider migration absent. Record the current deployment ID and Git revision for recovery. Drain known app writers before the migration and repeat the preflight, expecting zero other client sessions and zero prepared transactions. Resolve unexpected sessions, partial schema or identity mismatches before attempting DDL.
+3. Through a client that enforces the same CA and hostname, create a fresh staging-only custom-format backup, then restore to a separate disposable PostgreSQL instance. Compare the six core table counts and owner accounts, memberships and audit counts, and verify fixture booking states. Keep the dump private. The earlier booking-engine backup predates this cutover. If the backend service is the only available SSH entry, keep or use a verified maintenance execution path before taking it offline.
+4. Apply [the provider migration](db/provider-availability.sql) once with the old writers drained. The migration adds three columns, one unique constraint and one grants table in a transaction. It contains no destructive statement or booking-row write. The provider constraint builds an index and DDL can take table locks. Lock and statement timeouts bound waits. On failure, roll back, check the catalog, and preserve the original revision until the blocker is resolved. Do not rerun against partial schema.
+5. Deploy the reviewed staging release revision with `PROVIDER_SCHEDULES_ENABLED` unset. Verify normal chat and owner reads against the old fixtures and verify new provider rows inherit hours, memberships have both customer grants false, and the grants table is empty. Keep other pending features, infrastructure flags and AWS settings at their established values. Enable provider tools only after the schema and compatible booking writers are verified.
+6. Run the synthetic acceptance matrix. Verify default owner access and tenant-wide control. Grant one staff member one provider, then verify mobile editing, recurring split hours, boundaries, blocked time, leave pending and approval, grant revocation and direct API denial for another provider and another business. Verify search-only, contact-only, default denial and revocation. Test the London and New York fixtures, local-date and UTC conversion, and an ambiguous local time. Create a disposable appointment, attempt a conflicting change, and verify the row is preserved. Resolve explicitly and retry. Race a pending booking confirmation and availability change across separate sessions, and test an owner reschedule preview invalidated by a newly approved block. Exercise the previous booking and calendar regression cases with the same verified staging target.
+7. Cancel only the acceptance bookings through the shared booking flow. Remove temporary schedule overrides and grants, revoke temporary sessions and login codes, and remove test-only accounts and memberships. Verify the fixture baselines and report any intentionally retained cancellation or audit history. Never delete unrelated rows to get matching counts.
+
+Before schedules are edited, the preferred recovery is to turn off provider tools and return to the recorded staging backend with the additive schema intact. After an override exists, keep a backend revision that still enforces provider availability while disabling edits. Reverting to an older writer could reopen blocked slots. Reconcile overrides and intervening bookings before approving such a revert. Restore a backup only after confirming the target and handling writes made after the backup. First rehearse any restoration in a separate disposable database.
+
+Cutover rehearsal passed all 56 tests on disposable PostgreSQL 18.7. The migration test verified row equality for synthetic bookings, clients, providers and memberships, the inheritance and permission defaults, complete rollback after a deliberately injected late DDL conflict, and preservation of the applied schema on a rejected repeat. The mocked mobile Chromium smoke check passed again. Hosted preflight, backup, migration, deployment, acceptance and cleanup have not run.
+
+### Front desk knowledge pilot
+
+- [x] Local PostgreSQL 18.7 regression passed all 57 tests. Mocked mobile Chromium verified owner FAQ editing, public contact publishing and exclusion of a staff-only business from the settings picker.
+- [ ] Treat [the front desk migration](db/front-desk-knowledge.sql) as a separate additive change. Apply only with staging migration approval and verified PostgreSQL TLS. Existing provider-availability cutover evidence and recovery steps remain unchanged.
+- [ ] Set `FRONT_DESK_KNOWLEDGE_ENABLED=true` in staging only after verifying the table exists and the owner dashboard is available. Publish different synthetic FAQs and contacts for the two synthetic tenants. Confirm each sees its own answers, that unknown enquiries and explicit handover show the intended fallback, and that staff cannot edit unless a future permission policy explicitly enables it.
+- [ ] Verify opening hours and service questions, a pending quote interrupted by an FAQ, and booking confirmation in the demo and embedded widget. Confirm the enquiry does not create a client, booking or outbound message. Unpublish synthetic answers after testing. To roll back, unset the feature flag and retain the additive table.
+
+This pilot did not change the pending Railway TLS, Cognito, ingress or provider spend gates.
+
+### Business setup and communication preference pilots
+
+- [ ] Separately review and approve [business onboarding](db/business-onboarding.sql) and [communication preferences](db/communication-preferences.sql) migrations. Apply following the verified TLS and backup process. The provider availability and front desk prerequisites must already be deployed and verified. Existing businesses remain active by default.
+- [ ] Rehearse owner entitlement, private draft, saved settings, catalogue and provider eligibility, published contact and FAQ, preview and explicit synthetic activation through the shared deployment. Enable `BUSINESS_ONBOARDING_ENABLED=true` only on the reviewed staging backend alongside the provider and front desk features. Allocate one test setup slot to a verified synthetic owner account through the controlled internal operator workflow. Check the slot is consumed once and remove test credentials after acceptance. Keep synthetic draft/public data isolated from customer traffic.
+- [ ] Enable `COMMUNICATION_PREFERENCES_ENABLED=true` for synthetic acceptance only. Verify current preferences, customer and tenant isolation, separate appointment and marketing purposes, evidence requirements, opt-out, and reminder preview. Verify no outbound provider or worker is configured by this migration. Document lawful basis, verified destination controls, address-wide suppression, retention and erasure before any delivery approval.
+- [ ] To disable these dashboard pilots, unset their flags and leave the additive schema in place. Unsetting onboarding does not change the existing activation state. Before reverting to code predating the draft privacy guard, isolate unactivated draft records from old booking writers. Preserve communication evidence and apply the separately approved retention policy.
+
+Hosted certificates, ingress, provider spend, Cognito and earlier pilot acceptance remain open. Nothing in these pilots authorizes hosted migration, production access or paid messaging.
+
+### Communications simulation rollout
+
+- [x] Passed the 63-test disposable PostgreSQL 18.7 suite. Mocked mobile Chromium verified per-business communication settings, campaign queue confirmation and widget reopen focus.
+- [ ] Review and separately approve [the communication engine migration](db/communication-engine.sql) after the verified TLS and staging backup gates. It depends on communication preferences. Its triggers add durable outbox writes to booking transactions, so rehearse lock timing and verify existing booked, cancelled and rescheduled flows before enabling any business rule.
+- [ ] Keep `COMMUNICATION_SIMULATION_ENABLED` unset until hosted authorization. With verified staging only, enable the preference tools and simulation, then use synthetic bookings, synthetic destination preferences and a capped synthetic audience to verify lifecycle scheduling, opt-out, retries, history and expiration. Disable synthetic rules after acceptance and verify no test jobs remain queued. Do not connect a provider or issue credentials.
+- [ ] For rollback, disable the affected business rules to obsolete queued jobs, then stop the simulation flag. Unsetting the flag alone stops simulated processing but does not disable booking triggers for previously enabled rules. Preserve queue history and consent evidence per the chosen policy. Migration reversal requires explicit approval because it affects recorded delivery evidence.
+
+Existing PostgreSQL certificate, public ingress, spending, and managed identity gates remain open. This work did not migrate hosted data or authorize real messages.
+
+### Appointment attendance and completion pilot
+
+- [ ] Review and separately approve [the attendance migration](db/appointment-attendance.sql) after the provider grant and communication outbox schemas exist. It leaves booking statuses in place and obsoletes older queued post-service jobs that lack attendance evidence. Pause simulation before applying it. Verify opt-in rules after migration and keep no-show communication off unless explicitly configured for synthetic tests.
+- [ ] Set `APPOINTMENT_ATTENDANCE_ENABLED=true` on the staging backend only after schema verification. Grant attendance to one synthetic provider for one provider record. Verify access denial for other providers and tenants, the mobile controls, valid transitions, stale submissions, audit history, and that existing booking and cancellation flows remain intact.
+- [ ] Verify completion-triggered and no-show simulations with consent and suppression cases. Compare pending reminder states before and after arrival, cancellation and completion. Verify an untouched past appointment never generates a post-service message.
+- [ ] To pause, disable attendance editing and simulation and preserve attendance state, audit records and delivery history. Do not roll back to a worker that schedules post-service messages from elapsed time alone. Review terminal-state corrections or migration reversal separately.
+
+PostgreSQL TLS, Cognito, ingress and provider spend gates remain open. This pilot uses only simulated messaging.
+
+### Product experience acceptance
+
+- [ ] After an approved staging deployment, verify the overview against known appointments on both business time zones and test owner, staff and cross-tenant reads. Check empty data, expired sessions, tenant switching, and navigation to the correct business-local calendar day.
+- [ ] Review contrast, keyboard focus, layout and long labels on hosted desktop and mobile views. Confirm the embedded widget displays the correct tenant name and configured accent, and that FAQ, service, hours and booking confirmation paths remain intact.
+- [ ] Privacy review the activity metric and verify hosted load on larger tenant fixtures before public release. This increment requires no database migration and does not change hosted infrastructure or real messaging gates.
+
+### Commercial pilot gate review
+
+- [ ] Resolve all applicable launch-critical findings in the [functional and commercial readiness audit](PRODUCT_READINESS_AUDIT.md) before a paying-customer rollout. Document the supported languages, markets, contact/referral expectations and whether live customer messaging is in scope.
+- [ ] On the reviewed staging candidate, verify how-to enquiries cannot propose cancellation, conflicting times or dates require clarification, reference-based repeat/reschedule preserve privacy, and the configured model does not receive raw phone-like spans.
+- [ ] Assign owners for tenant provisioning, post-activation configuration, identity recovery, support, data retention and rollback. Verify widget integration and public limits for the intended tenant cohort. Keep existing hosted TLS, MFA, ingress, spend and messaging authorization gates open until independently satisfied.
+
+### Paid pilot commercial gates
+
+- [ ] Approve and verify one live channel for customer communication and retention before taking payment. Approve provider, costs, consent, suppression, sender setup, security, and actual delivery acceptance separately.
+- [ ] Approve and rehearse professional subscription collection and account management before charging clients. An operator-assisted payment and support process is acceptable. See [commercial plan and synthetic rehearsal](COMMERCIAL_LAUNCH_PLAN.md).
+- [ ] Review the [human follow-up migration](db/human-follow-up.sql) after verified TLS and staging backup. Enable `HUMAN_FOLLOW_UP_ENABLED` only for the approved staging rehearsal, and enable intake separately per synthetic business. Review consent wording, expiry and human ownership before launch. Closing deletes the email and summary. Disable intake first and preserve or expire staged metadata according to policy.
+- [ ] Rehearse safe additive post-activation updates and document the operator path for changes that can affect existing bookings. Keep hosted TLS, Cognito, ingress, spending and delivery gates open.
+
+## Accumulated staging release after verified PostgreSQL TLS
+
+### Hosted evidence and remaining gate
+
+- [x] At 12:30 UK time on 20 December 2026, the operator reported the exact result `PASS: live staging PostgreSQL chain and hostname verified (TLSv1.3).` The authenticated public CA fingerprint is recorded above. The read-only backend probe verified the existing private Postgres-iCy9 endpoint from reliable-patience.
+- [ ] Stage permanent application configuration and repeat verification after the reviewed deployment. The one-off probe did not change Railway variables, restart the app or validate the deployed application pool. Production verification remains separate and open.
+
+### Permanent settings and certificate renewal
+
+Apply these settings together to the reviewed staging backend release only. Use the authenticated, fingerprint-checked public PEM from Postgres-iCy9. Keep credentials in the existing Railway reference. Inspect the URL structure without logging its value.
+
+| Setting | Reviewed staging value |
+| --- | --- |
+| `DATABASE_SSL` | `verify-full` |
+| `DATABASE_SSL_CA` | Public CA PEM, including BEGIN/END lines and actual line breaks |
+| `DATABASE_URL` | Existing private Postgres-iCy9 reference. Authority must resolve to `postgres-icy9.railway.internal:5432` and database `railway`. Remove host, port or TLS query overrides through a reviewed staging-only reference change if present. |
+| `NODE_TLS_REJECT_UNAUTHORIZED` | Unset. |
+
+The candidate pools share the same connection options and strict startup checks PostgreSQL before listening. After deployment, run the authenticated SSH probe using the configured CA, then exercise both application booking and admission. Check deployment logs for sanitized startup success or error. Record the commit, deployment ID, CA fingerprint, server/CA expiry and probe result. [Connection options](database-connection.js) · [Backend probe](scripts/staging-postgres-tls-check.js)
+
+Assign a staging operator to record expiry and fingerprint now and check monthly, after PostgreSQL restarts or updates, and at least 60 days before either certificate expires. Verify renewal behavior on the deployed Railway image with Railway support. For leaf renewal under the same CA, check the new validity and private SAN, then rerun strict backend verification. For a planned CA rotation, authenticate the replacement public CA out of band, verify its fingerprint and validity, and use an approved overlap window with both PEMs only if Railway can supply the new CA ahead of cutover. Verify the new live chain and then remove the previous CA. If Railway rotates unexpectedly or cannot provide advance overlap, pause staging traffic and keep the backend fail-closed until the new CA is authenticated and strict verification passes. Never derive trust from the unverified server response. No database image change is part of this plan.
+
+### Ordered cutover and recovery
+
+1. **Pin the release.** Review the accumulated working-tree diff against the actual active Railway staging SHA and current upstream staging ref. Verify ancestry and intended files, exclude dependencies and secrets, and produce a reviewed staging-only candidate SHA. The local `owner-calendar` worktree has uncommitted changes and the local staging ref does not represent the accumulated candidate. Do not deploy directly from either ref. Record the current deploy ID, feature flags, database service and rollback SHA. Ensure a known rollback executable can use strict TLS, or plan for the service to remain offline if the candidate fails.
+2. **Rehearse from an actual staging snapshot.** In Railway confirm the staging project, service pair, domain, repo, branch and private hostname. Pause auto-deployment and coordinate closure with all writers. Take a new custom-format PostgreSQL dump using approved tooling on the private network, with an authenticated CA and `sslmode=verify-full` for network connections. Use an authorized backup role and its existing credential mechanism. Protect the artifact, record its SHA-256 and archive listing, and restore to a separate disposable PostgreSQL 18 database with `pg_restore --exit-on-error`. Verify table counts, schema, constraints, indexes, triggers and representative synthetic rows. The December backup predates later pilot migrations and does not satisfy this gate. Rehearse migration and recovery on the restored clone. Measure run time and reconfirm no unexpected booking or customer changes.
+3. **Drain and inventory.** Close staging ingress and drain the old backend, jobs and admin writers. Verify no other writer sessions or prepared transactions. Capture a final verified backup after draining if anything changed since the rehearsal snapshot. Capture read-only migration fingerprints from the catalogs, including constraints, triggers, indexes, column defaults and SQL functions. Verify prior booking, owner calendar and owner booking-edit migration signatures. Resolve differences before applying any pending file.
+4. **Apply only missing SQL from the reviewed SHA.** Dependency order is `chat-admission`, `provider-availability`, `front-desk-knowledge`, `business-onboarding`, `communication-preferences`, `communication-engine`, `appointment-attendance`, `human-follow-up` under `db/`. Order reflects prerequisites, and actual installed state must be checked by object definition. Leave `owner-managed-identity.sql` to the gated Cognito rollout. Attendance replaces a communication constraint/trigger behavior and marks obsolete scheduled follow-ups in existing data. Rehearse that state change and compare affected rows. The files have individual transactions. Record each commit and verify immediately. If one fails, stop and inventory prior committed files before retrying. Never replay the whole stack blindly.
+5. **Deploy strict TLS first with new flags off.** Apply the staged variables and deploy the pinned SHA on the staging service. Verify the active SHA, strict startup, private backend probe, existing booking and owner calendar. Enable the approved staging-only features in dependency order once their schema and permissions pass. Keep OIDC off, retain staging login codes, and keep live email, marketing delivery and payments off. Check simulation target and fixtures before enabling communication simulation. Keep ingress limited to the synthetic rehearsal.
+6. **Recover on failure.** Close ingress and disable new flags, stop workers, preserve evidence, and roll back the application only to a schema-compatible strict-TLS deployment. If no such deployment exists, keep staging offline. Preserve committed additive schema where safe. For incompatible data/schema changes, rehearse recovery on the separate clone first and obtain explicit approval before any hosted restore. Use the verified pre-cutover dump, reconcile writes since that snapshot, and reverify row counts, permissions and TLS before reopening. Do not replay a destructive inverse or reconnect with weaker verification.
+
+Use the approved staging connection environment for these commands. Set the CA and verified endpoint before networking, with credentials supplied separately. Set the restore connection only to the disposable target. Run one approved migration file at a time.
+
+```bash
+# Backup runner with a verified private staging connection.
+umask 077
+export PGSSLMODE=verify-full
+pg_dump --format=custom --file zyra-staging-pre-cutover.dump
+sha256sum zyra-staging-pre-cutover.dump
+pg_restore --list zyra-staging-pre-cutover.dump > zyra-staging-pre-cutover.contents
+
+# Separate restore runner with the connection set to the disposable clone.
+pg_restore --exit-on-error --dbname=zyra_restore_drill zyra-staging-pre-cutover.dump
+```
+
+```bash
+# Migration runner only after manifest and hosted cutover approval.
+# Run separately for each confirmed pending file.
+PGSSLMODE=verify-full psql -X -v ON_ERROR_STOP=1 -f db/NAME-OF-APPROVED-PENDING-MIGRATION.sql
+```
+
+### Hosted acceptance and sign-off
+
+Local verification for this preparation passed all 67 tests with no skips against disposable PostgreSQL 18.7 and mocked model services. The current hosted snapshot restore and hosted acceptance remain pending.
+
+Use only the two synthetic businesses and temporary owner/provider/staff sessions. Record API outcomes and redacted before/after database evidence against the exact candidate. Run local automated tests before approval and hosted tests separately.
+
+| Area | Hosted acceptance |
+| --- | --- |
+| TLS and ingress | App startup and backend SSH probe use the private CA and expected hostname. Rehearse negative CA/host checks on the clone. Verify staged origins, network bounds, spend admission and outage behavior without enabling paid integrations. |
+| Booking and calendar | Run booking creation, stale/changed quote, overlap, pricing, timezone and DST, cancel/release and reschedule. Repeat chat-versus-owner races and audit checks, plus owner/staff contact and cross-tenant denial. |
+| Provider and attendance | Exercise own/other provider schedule permissions, business-hours inheritance, leave approval, blocking conflicts and concurrent booking-versus-availability changes. Verify allowed attendance transitions, audits and mobile usability. |
+| Tenant setup and front desk | Rehearse two businesses with different locale/hours, draft privacy, readiness/activation, safe changes after activation, FAQs, policies, unsupported questions and consent-aware human handover. Check keyboard and mobile widget/dashboard flows. |
+| Communication simulation | Confirm operational vs marketing controls, opt-outs, completion-dependent and no-show messages, obsolete reminders, retry/deduplication and delivery history using simulation only. Verify owner permissions and zero outbound delivery. |
+| Cleanup and recovery | Revoke temporary credentials, cancel synthetic bookings, close inbox entries, retire synthetic drafts and reconcile fixture counts and audit evidence. Record any remaining launch gate, including Cognito, live messaging and payments. |
+
+### Operator approval points
+
+First provide the active Railway staging SHA and deployment ID, confirm the maintenance window and approve a fresh private staging backup and disposable restore. Review the exact pending-file list and candidate SHA after that comparison. Separately authorize migration and staging deployment before any write or push. Provide a temporary authenticated staging path or operate Railway manually where required. If a hosted restore is needed, approve it after recovery evidence and the data-loss window are reviewed.

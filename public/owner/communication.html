@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Communication preferences · Zyra</title>
+  <link rel="stylesheet" href="/owner/calendar.css">
+  <script type="module" src="/owner/communication.js"></script>
+</head>
+<body>
+<header class="top"><span class="brand">zyra<span>.</span></span><a id="back" href="/owner/">Back to customer search</a></header>
+<main class="availability-page">
+  <h1>Communication preferences</h1>
+  <p id="status" role="status" aria-live="polite"></p>
+  <section id="preferences" hidden>
+    <h2>Recorded preferences</h2>
+    <p>Appointment updates and marketing are separate. Missing preferences do not grant permission to send.</p>
+    <ul id="recorded"></ul>
+    <h2>Appointment reminder preview</h2>
+    <p id="reminder"></p>
+    <p id="reminder-channels"></p>
+    <form id="record">
+      <div class="availability-inputs">
+        <label>Channel <select id="channel"><option value="email">Email</option><option value="sms">SMS</option></select></label>
+        <label>Purpose <select id="purpose"><option value="appointment">Appointment updates</option><option value="marketing">Marketing</option></select></label>
+        <label>Preference <select id="decision"><option value="opt_out">Opt out</option><option value="allow">Allow</option></select></label>
+      </div>
+      <label id="address-label">Destination <input id="destination" maxlength="254" autocomplete="off" placeholder="Email or phone with country code"></label>
+      <label>Recorded from <select id="source">
+        <option value="customer_service">Customer service request</option>
+        <option value="customer_written">Written customer instruction</option>
+        <option value="customer_account">Customer account action</option>
+      </select></label>
+      <div id="evidence-fields" hidden>
+        <label class="availability-check"><input id="explicit" type="checkbox"> The customer explicitly consented to this purpose and channel</label>
+        <label>Evidence reference <input id="evidence" maxlength="80" autocomplete="off"></label>
+        <label>Privacy notice version <input id="notice" maxlength="40" autocomplete="off"></label>
+      </div>
+      <button class="primary" id="save">Record preference</button>
+    </form>
+  </section>
+</main>
+</body>
+</html>

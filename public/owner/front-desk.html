@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Front desk knowledge · Zyra</title>
+  <link rel="stylesheet" href="/owner/calendar.css">
+  <script type="module" src="/owner/front-desk.js"></script>
+</head>
+<body>
+<header class="top"><span class="brand">zyra<span>.</span></span><a href="/owner/">Back to calendar</a></header>
+<main class="availability-page">
+  <div class="heading"><h1>Front desk knowledge</h1>
+    <label>Business <select id="business"></select></label>
+  </div>
+  <p id="status" role="status" aria-live="polite"></p>
+  <form id="knowledge" hidden>
+    <section>
+      <h2>Customer contact</h2>
+      <label class="availability-check"><input id="enabled" type="checkbox"> Publish answers and contact details in chat</label>
+      <p>Use contact details intended for customers. Zyra shares them when someone asks for human help.</p>
+      <div class="availability-inputs">
+        <label>Public email <input id="public-email" type="email" maxlength="254" autocomplete="off"></label>
+        <label>Public phone <input id="public-phone" type="tel" maxlength="24" autocomplete="off"></label>
+      </div>
+    </section>
+    <section>
+      <h2>Frequently asked questions</h2>
+      <p>Write the answer customers should see. Add alternate ways they might ask, one per line.</p>
+      <div id="faq-list"></div>
+      <button id="add-faq" type="button">Add question</button>
+    </section>
+    <button class="primary" id="save">Save front desk knowledge</button>
+  </form>
+</main>
+</body>
+</html>

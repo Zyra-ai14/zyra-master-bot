@@ -281,3 +281,169 @@ dialog::backdrop {
   width: 100%;
   margin-top: 20px;
 }
+
+.calendar-export {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  margin-block: 0.25rem 0.5rem;
+  color: inherit;
+  text-underline-offset: 0.2em;
+}
+
+.calendar-export[hidden] { display: none; }
+
+#change-history:empty { display: none; }
+#change-history { padding-inline-start: 1.5rem; }
+#change-history li + li { margin-block-start: 0.35rem; }
+
+.availability-page section {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  margin-block: 1rem;
+  padding: clamp(1rem, 3vw, 1.75rem);
+}
+.availability-page fieldset {
+  margin: 0.65rem 0;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.availability-page fieldset:disabled { opacity: 0.65; }
+.availability-page label { display: grid; gap: 0.3rem; }
+.availability-page .availability-check { display: flex; align-items: center; gap: 0.6rem; margin-block: 0.6rem; }
+.availability-inputs { display: flex; flex-wrap: wrap; gap: 0.65rem; align-items: end; margin-block: 0.65rem; }
+.availability-page form { margin-block: 0.75rem; }
+.availability-page button { min-height: 44px; margin-block: 0.3rem; }
+.availability-page li > button { margin-inline-end: 0.45rem; }
+.availability-page input[type="search"] { width: min(100%, 28rem); }
+
+.availability-page textarea {
+  width: 100%;
+  padding: 0.6rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font: inherit;
+  resize: vertical;
+}
+
+#faq-list label { margin-block: 0.55rem; }
+
+.calendar-tools, .attendance-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+  align-items: center;
+}
+.calendar-tools a { min-height: 44px; }
+#attendance-panel {
+  margin-block: 1rem;
+  padding-block: 0.5rem;
+  border-block: 1px solid var(--line);
+}
+#attendance-panel h3 { margin-top: 0.4rem; }
+#attendance-panel button { min-height: 44px; }
+#attendance-history:empty { display: none; }
+.appointment .attendance-badge {
+  width: fit-content;
+  padding: 0.2rem 0.55rem;
+  margin-top: 0.3rem;
+  border-radius: 999px;
+  background: #e7edee;
+  color: #263740;
+}
+.appointment .attendance-badge[data-state="arrived"],
+.appointment .attendance-badge[data-state="in_progress"] { background: #dcebe9; color: #12493e; }
+.appointment .attendance-badge[data-state="completed"] { background: #e4efd8; color: #314721; }
+.appointment .attendance-badge[data-state="no_show"],
+.appointment .attendance-badge[data-state="cancelled"] { background: #f6e9e3; color: #702d20; }
+
+:where(a, button, input, select, textarea):focus-visible {
+  outline: 3px solid #167b69;
+  outline-offset: 3px;
+}
+@media (max-width: 640px) {
+  .availability-page .heading { align-items: start; }
+  .availability-page .heading > label { width: 100%; }
+  .availability-page .heading select { width: 100%; }
+}
+
+/* Shared Zyra surface and typography tokens across the owner workspace. */
+:root {
+  --canvas: #f2f5ef;
+  --panel: #fffefa;
+  --line: #d4ded3;
+  --accent: #106451;
+  --ink: #19322e;
+  --muted: #49605a;
+  --shadow: 0 12px 36px #213c3010;
+  --radius: 18px;
+  background: var(--canvas);
+  color: var(--ink);
+}
+.top { background: var(--ink); border-color: var(--ink); color: #fffefa; gap: 1rem; flex-wrap: wrap; }
+.top a { color: inherit; }
+.top a.brand { text-decoration: none; }
+.top .brand span { color: #9bddba; }
+.top button { background: transparent; color: inherit; border-color: #a7beb3; min-height: 44px; }
+.top a:focus-visible, .top button:focus-visible { outline-color: #b5f1cc; }
+main { padding-inline: clamp(1rem, 4vw, 3.75rem); }
+p { color: var(--muted); line-height: 1.48; }
+h1 { letter-spacing: -.045em; }
+a { color: var(--accent); text-underline-offset: .22em; }
+.toolbar, #login, .day, .availability-page section, .overview-panel {
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+}
+button, input, select { min-height: 44px; }
+input[type="checkbox"] { min-height: 0; }
+select { max-width: 100%; }
+button:not(:disabled):hover { border-color: var(--accent); }
+button:disabled { cursor: not-allowed; opacity: .65; }
+#calendar { padding-bottom: .55rem; }
+.day { box-shadow: none; }
+.appointment { border-radius: 11px; margin-block: .55rem; }
+.calendar-tools { margin-bottom: .75rem; }
+.calendar-tools a { margin: 0; }
+.workspace-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .45rem;
+  padding: .3rem;
+  margin-bottom: 1rem;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  border-radius: 14px;
+  width: fit-content;
+  max-width: 100%;
+}
+.workspace-tabs > * { display: inline-flex; align-items: center; padding: 0 .9rem; min-height: 44px; border-radius: 10px; }
+.workspace-tabs [aria-current] { background: var(--ink); color: #fff; font-weight: 650; }
+.workspace-tabs a { text-decoration: none; font-weight: 600; }
+.overview-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1rem; }
+.overview-panel { background: var(--panel); border: 1px solid var(--line); padding: clamp(1rem, 2vw, 1.6rem); }
+.overview-panel h2 { margin: 0 0 .65rem; font-size: 1.1rem; letter-spacing: -.02em; }
+.overview-number { color: var(--ink); font-size: clamp(2rem, 4vw, 3.1rem); font-weight: 720; line-height: 1.14; }
+.overview-states { margin: 0; }
+.overview-states > div { display: flex; justify-content: space-between; gap: 1rem; padding: .25rem 0; }
+.overview-states dd { margin: 0; font-variant-numeric: tabular-nums; font-weight: 650; }
+.overview-upcoming { grid-column: 1 / -1; }
+.overview-upcoming .heading { margin-bottom: .65rem; }
+.overview-bookings { list-style: none; padding: 0; margin: 0; }
+.overview-bookings li { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .25rem 1rem; border-top: 1px solid var(--line); padding: .55rem 0; }
+.overview-bookings a { display: inline-flex; align-items: center; min-height: 44px; font-weight: 650; }
+.overview-bookings span { color: var(--muted); }
+.view-state { margin-top: 1rem; }
+@media (max-width: 760px) {
+  .overview-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 540px) {
+  .overview-grid { grid-template-columns: minmax(0, 1fr); }
+  .heading { margin-bottom: 1rem; }
+  .overview-bookings li { display: block; }
+  .overview-bookings span { display: block; padding-bottom: .25rem; }
+}
+
+#requests li { overflow-wrap: anywhere; }
+#requests li > div { min-width: 0; }

@@ -10,6 +10,7 @@
 <body>
   <header class="top"><span class="brand">zyra<span>.</span></span><button id="logout" hidden>Sign out</button></header>
   <main>
+    <a id="setup-tools" class="calendar-export" href="/owner/setup.html" hidden>Set up a business</a>
     <section id="login" hidden>
       <h1>Owner calendar</h1>
       <button id="managed-sign-in" class="primary" type="button" hidden>Sign in with your organisation</button>
@@ -23,6 +24,10 @@
       <div class="heading"><div><h1>Calendar</h1><p id="timezone"></p></div>
         <label>Business <select id="business"></select></label>
       </div>
+      <nav class="workspace-tabs" aria-label="Workspace">
+        <a id="overview-link" hidden>Overview</a>
+        <span aria-current="page">Calendar</span>
+      </nav>
       <div class="toolbar">
         <button id="previous" aria-label="Previous period">←</button>
         <button id="today">Today</button>
@@ -32,6 +37,13 @@
         <label>Provider <select id="provider"></select></label>
         <label><input id="cancelled" type="checkbox"> Show cancelled</label>
       </div>
+      <nav class="calendar-tools" aria-label="Business tools">
+      <a id="inbox-tools" class="calendar-export" hidden>Follow-up inbox</a>
+      <a id="communication-tools" class="calendar-export" hidden>Communications</a>
+      <a id="front-desk-tools" class="calendar-export" hidden>Front desk knowledge</a>
+      <a id="provider-tools" class="calendar-export" hidden>Availability and customer access</a>
+      <a id="export-calendar" class="calendar-export" hidden>Download CSV</a>
+      </nav>
       <div id="calendar" aria-label="Appointments"></div>
     </section>
     <dialog id="appointment" aria-labelledby="appointment-title">
@@ -40,8 +52,18 @@
         <button aria-label="Close appointment">Close</button>
       </form>
       <dl id="appointment-details"></dl>
+      <section id="attendance-panel" hidden aria-labelledby="attendance-heading">
+        <h3 id="attendance-heading">Attendance</h3>
+        <button id="show-attendance" type="button">Manage attendance</button>
+        <p id="attendance-status" role="status"></p>
+        <div id="attendance-actions" class="attendance-actions"></div>
+        <ol id="attendance-history"></ol>
+      </section>
       <button id="show-contact" type="button" hidden>Show customer contact</button>
       <p id="appointment-contact" role="status" aria-live="polite"></p>
+      <button id="show-history" type="button" hidden>Show change history</button>
+      <p id="history-status" role="status"></p>
+      <ol id="change-history"></ol>
       <form id="booking-change" hidden>
         <label>Action
           <select id="change-action">

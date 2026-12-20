@@ -63,7 +63,7 @@ export function registerOwnerBookingChanges(api, { pool, sameOrigin, sessionDige
         if (!business || !await permittedOwner(db, session, business)) return { status: 404 };
         const previous = await getAppointmentById(db, business, bookingId);
         if (!previous || !previous.booking_starts_at || !previous.version ||
-            !futureAppointment(previous, business.timezone, clock()) || previous.status !== "booked") {
+            !futureAppointment(previous, business.timezone, clock()) || previous.status !== "booked" || previous.attendance_state !== "scheduled") {
           return { status: 409, error: "Only upcoming confirmed appointments can be changed." };
         }
 

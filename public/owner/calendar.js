@@ -3,6 +3,7 @@ const dateInput = get("date");
 const businessSelect = get("business");
 const provider = get("provider");
 const calendar = get("calendar");
+const exportCalendar = get("export-calendar");
 const status = get("status");
 const dayMs = 86400000;
 const compactScreen = window.matchMedia("(max-width: 640px)");
@@ -13,6 +14,10 @@ let contactRequest;
 const appointment = get("appointment");
 const contact = get("appointment-contact");
 const showContact = get("show-contact");
+const showHistory = get("show-history");
+const historyStatus = get("history-status");
+const changeHistory = get("change-history");
+let historyRequest;
 
 async function api(path, options = {}) {
   const response = await fetch("/owner/api" + path, options);
@@ -57,7 +62,7 @@ function clearChange() {
 }
 
 function configureChange(booking, business) {
-  if (!business.allow_changes || booking.status !== "booked" || Date.parse(booking.starts_at) <= Date.now() || !booking.starts_at) return;
+  if (!business.allow_changes || (booking.attendance_state && booking.attendance_state !== "scheduled") || booking.status !== "booked" || Date.parse(booking.starts_at) <= Date.now() || !booking.starts_at) return;
   const path = `/businesses/${encodeURIComponent(businessSelect.value)}/bookings/${booking.id}/changes`;
   const actionField = get("change-action");
   const dateField = get("change-date");
@@ -136,8 +141,102 @@ function configureChange(booking, business) {
   };
 }
 
+const attendanceLabels = {
+  scheduled: "Scheduled", arrived: "Arrived", in_progress: "In progress",
+  completed: "Completed", no_show: "No-show", cancelled: "Cancelled",
+};
+const attendanceButtons = {
+  arrived: "Mark arrived", in_progress: "Start appointment", completed: "Complete appointment", no_show: "Mark no-show",
+};
+const showAttendance = get("show-attendance");
+const attendanceStatus = get("attendance-status");
+const attendanceHistory = get("attendance-history");
+const attendanceButtonsList = get("attendance-actions");
+let attendanceRequest;
+
+function clearAttendance() {
+  attendanceRequest?.abort();
+  get("attendance-panel").hidden = true;
+  showAttendance.onclick = null;
+  showAttendance.hidden = false;
+  showAttendance.disabled = false;
+  attendanceStatus.textContent = "";
+  attendanceButtonsList.replaceChildren();
+  attendanceHistory.replaceChildren();
+}
+
+function configureAttendance(booking, business, slug) {
+  if (!booking.attendance_allowed) return;
+  get("attendance-panel").hidden = false;
+  const path = `/businesses/${encodeURIComponent(slug)}/bookings/${booking.id}/attendance`;
+  const timestamp = new Intl.DateTimeFormat(business.locale || "en", { dateStyle: "medium",
+    timeStyle: "short", timeZone: business.timezone });
+  function showState(state) {
+    booking.attendance_state = state;
+    get("appointment-current-state").textContent = attendanceLabels[state];
+    for (const badge of calendar.querySelectorAll("[data-attendance-booking]")) {
+      if (badge.dataset.attendanceBooking !== String(booking.id)) continue;
+      badge.dataset.state = state;
+      badge.textContent = attendanceLabels[state];
+    }
+    if (state !== "scheduled") clearChange();
+  }
+  async function load(saved = false) {
+    attendanceRequest?.abort();
+    const request = new AbortController();
+    attendanceRequest = request;
+    showAttendance.disabled = true;
+    attendanceStatus.textContent = "Loading attendance…";
+    attendanceButtonsList.replaceChildren();
+    try {
+      const data = await api(path, { signal: request.signal });
+      if (request.signal.aborted) return;
+      showAttendance.hidden = true;
+      showState(data.state);
+      attendanceStatus.textContent = saved ? "Attendance updated." :
+        data.actions.length ? "Choose the next state." : "No attendance updates are available for this appointment.";
+      attendanceHistory.replaceChildren(...data.history.map((entry) => element("li",
+        `${attendanceLabels[entry.to_state]} · ${timestamp.format(new Date(entry.occurred_at))}`)));
+      for (const state of data.actions) {
+        const button = element("button", attendanceButtons[state]);
+        button.type = "button";
+        button.onclick = async () => {
+          for (const control of attendanceButtonsList.children) control.disabled = true;
+          try {
+            const updated = await api(path, { method: "POST", signal: request.signal,
+              headers: { "Content-Type": "application/json" }, body: JSON.stringify({ state, version: data.version }) });
+            if (request.signal.aborted) return;
+            showState(updated.state);
+            await load(true);
+          } catch (error) {
+            if (request.signal.aborted) return;
+            if (error.message === "401") return showLogin("Your session ended. Sign in again.");
+            attendanceStatus.textContent = error.message === "409" ? "This appointment changed. Reload attendance to try again." : "Could not update attendance.";
+            attendanceButtonsList.replaceChildren();
+            showAttendance.hidden = false;
+            showAttendance.disabled = false;
+          }
+        };
+        attendanceButtonsList.append(button);
+      }
+    } catch (error) {
+      if (request.signal.aborted) return;
+      if (error.message === "401") return showLogin("Your session ended. Sign in again.");
+      attendanceStatus.textContent = "Attendance is unavailable.";
+      showAttendance.disabled = false;
+    }
+  }
+  showAttendance.onclick = () => load();
+}
+
 function clearContact() {
+  clearAttendance();
   contactRequest?.abort();
+  historyRequest?.abort();
+  showHistory.onclick = null;
+  showHistory.hidden = true;
+  historyStatus.textContent = "";
+  changeHistory.replaceChildren();
   contact.textContent = "";
   showContact.onclick = null;
   showContact.hidden = true;
@@ -153,7 +252,7 @@ function openAppointment(booking, business, time) {
   get("appointment-title").textContent = booking.service;
   const fields = [
     ["Date", booking.starts_at ? isoDay(new Date(booking.starts_at), business.timezone) : booking.local_date], ["Time", time], ["Provider", booking.provider || "Unassigned"],
-    ["Status", booking.status || "Booked"],
+    ["Status", attendanceLabels[booking.attendance_state] || booking.status || "Booked"],
   ];
   if (booking.duration_minutes !== null) fields.push(["Duration", `${booking.duration_minutes} minutes`]);
   if (booking.price_cents !== null && /^[A-Z]{3}$/.test(booking.currency || "")) {
@@ -167,8 +266,10 @@ function openAppointment(booking, business, time) {
   }
   get("appointment-details").replaceChildren(...fields.flatMap(([label, value]) =>
     [element("dt", label), element("dd", value || "Unavailable")]));
+  const stateField = [...get("appointment-details").querySelectorAll("dt")].find((field) => field.textContent === "Status");
+  stateField.nextElementSibling.id = "appointment-current-state";
   const selected = businesses.find(({ slug }) => slug === businessSelect.value);
-  if (selected?.role === "owner") {
+  if (selected?.role === "owner" || selected?.contact_access) {
     showContact.hidden = false;
     showContact.disabled = false;
     showContact.onclick = async () => {
@@ -189,6 +290,40 @@ function openAppointment(booking, business, time) {
       }
     };
   }
+  if (business.allow_changes) {
+    showHistory.hidden = false;
+    showHistory.disabled = false;
+    showHistory.onclick = async () => {
+      const request = new AbortController();
+      historyRequest = request;
+      showHistory.disabled = true;
+      historyStatus.textContent = "Loading change history…";
+      try {
+        const { changes } = await api(
+          `/businesses/${encodeURIComponent(selected.slug)}/bookings/${booking.id}/history`,
+          { signal: request.signal },
+        );
+        if (request.signal.aborted) return;
+        const timestamp = new Intl.DateTimeFormat(business.locale || "en", {
+          dateStyle: "medium", timeStyle: "short", timeZone: business.timezone,
+        });
+        const reasons = {
+          customer_request: "Customer requested", provider_unavailable: "Provider unavailable",
+          schedule_correction: "Schedule correction", other: "Other",
+        };
+        changeHistory.replaceChildren(...changes.map((change) => element("li",
+          `${change.action === "cancel" ? "Cancelled" : "Rescheduled"} · ${reasons[change.reason]} · ${timestamp.format(new Date(change.occurred_at))}`
+        )));
+        historyStatus.textContent = changes.length ? "" : "No dashboard changes recorded.";
+      } catch (error) {
+        if (request.signal.aborted) return;
+        if (error.message === "401") return showLogin("Your session ended. Sign in again.");
+        historyStatus.textContent = "Change history is unavailable.";
+        showHistory.disabled = false;
+      }
+    };
+  }
+  configureAttendance(booking, business, selected.slug);
   configureChange(booking, business);
   appointment.showModal();
 }
@@ -221,7 +356,14 @@ function render(data, start, days) {
       const time = booking.starts_at ? `${clock.format(new Date(booking.starts_at))} – ${clock.format(new Date(booking.ends_at))}` :
         `${booking.local_time || "Time unknown"} · legacy time`;
       item.append(element("strong", booking.service), element("span", time),
-        element("span", `${booking.provider || "Unassigned"} · ${booking.status || "booked"}`));
+        element("span", booking.provider || "Unassigned"));
+      if (booking.attendance_state) {
+        const badge = element("span", attendanceLabels[booking.attendance_state]);
+        badge.className = "attendance-badge";
+        badge.dataset.state = booking.attendance_state;
+        badge.dataset.attendanceBooking = booking.id;
+        item.append(badge);
+      } else item.append(element("span", booking.status || "booked"));
       if (booking.price_cents !== null && /^[A-Z]{3}$/.test(booking.currency || "")) {
         const price = new Intl.NumberFormat(data.locale || "en", { style: "currency", currency: booking.currency }).format(booking.price_cents / 100);
         item.append(element("span", price));
@@ -239,13 +381,24 @@ function render(data, start, days) {
 
 async function loadCalendar() {
   activeRequest?.abort();
+  exportCalendar.hidden = true;
+  exportCalendar.removeAttribute("href");
   appointment.close();
   clearContact();
   const request = new AbortController();
   activeRequest = request;
   const business = businesses.find(({ slug }) => slug === businessSelect.value);
   if (!business || !dateInput.value) return;
+  get("overview-link").hidden = business.role !== "owner";
+  get("overview-link").href = `/owner/overview.html?business=${encodeURIComponent(business.slug)}`;
   if (providerBusiness !== business.slug) provider.replaceChildren(new Option("All providers", ""));
+  get("inbox-tools").hidden = business.role !== "owner" || get("inbox-tools").dataset.enabled !== "true";
+  get("inbox-tools").href = `/owner/inbox.html?business=${encodeURIComponent(business.slug)}`;
+  get("communication-tools").hidden = business.role !== "owner" || get("communication-tools").dataset.enabled !== "true";
+  get("communication-tools").href = `/owner/communications.html?business=${encodeURIComponent(business.slug)}`;
+  get("front-desk-tools").hidden = business.role !== "owner" || get("front-desk-tools").dataset.enabled !== "true";
+  get("front-desk-tools").href = `/owner/front-desk.html?business=${encodeURIComponent(business.slug)}`;
+  get("provider-tools").href = `/owner/availability.html?business=${encodeURIComponent(business.slug)}`;
   const selected = provider.value;
   const start = dateInput.value;
   const days = Number(get("view").value);
@@ -263,6 +416,11 @@ async function loadCalendar() {
     providerBusiness = business.slug;
     get("timezone").textContent = data.timezone;
     render(data, start, days);
+    if (business.role === "owner") {
+      options.set("format", "csv");
+      exportCalendar.href = `/owner/api/businesses/${encodeURIComponent(business.slug)}/calendar?${options}`;
+      exportCalendar.hidden = false;
+    }
   } catch (error) {
     if (error.name === "AbortError") return;
     if (error.message === "401") return showLogin("Your session ended. Sign in again.");
@@ -271,6 +429,7 @@ async function loadCalendar() {
 }
 
 async function showLogin(message = "") {
+  get("setup-tools").hidden = true;
   appointment.close();
   clearContact();
   get("login").hidden = false;
@@ -302,7 +461,13 @@ get("managed-sign-in").onclick = async () => {
 
 async function start() {
   try {
-    ({ businesses } = await api("/businesses"));
+    const businessList = await api("/businesses");
+    ({ businesses } = businessList);
+    get("setup-tools").hidden = !businessList.onboarding;
+    get("provider-tools").hidden = !businessList.providerSchedules;
+    get("inbox-tools").dataset.enabled = String(Boolean(businessList.humanFollowUp));
+    get("communication-tools").dataset.enabled = String(Boolean(businessList.simulation));
+    get("front-desk-tools").dataset.enabled = String(Boolean(businessList.frontDesk));
     get("login").hidden = true;
     get("logout").hidden = false;
     if (!businesses.length) {
@@ -311,7 +476,12 @@ async function start() {
     }
     businessSelect.replaceChildren(...businesses.map(({ name, slug }) => new Option(name, slug)));
     get("view").value = compactScreen.matches ? "1" : "7";
-    dateInput.value = isoDay(new Date(), businesses[0].timezone);
+    const params = new URLSearchParams(location.search);
+    if (businesses.some(({ slug }) => slug === params.get("business"))) businessSelect.value = params.get("business");
+    const selected = businesses.find(({ slug }) => slug === businessSelect.value);
+    const requestedDate = params.get("date");
+    dateInput.value = /^\d{4}-\d{2}-\d{2}$/.test(requestedDate || "") && Number.isFinite(Date.parse(requestedDate))
+      ? requestedDate : isoDay(new Date(), selected.timezone);
     get("dashboard").hidden = false;
     await loadCalendar();
   } catch (error) {
