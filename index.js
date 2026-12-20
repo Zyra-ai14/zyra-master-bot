@@ -11,11 +11,13 @@ import { createOwnerIdentityProvider, expireOwnerIdentityAttempts } from "./owne
 import { ownerCalendar, sameOrigin } from "./owner-calendar.js";
 import { createBookingChat } from "./booking-chat.js";
 import { databaseConnectionOptions } from "./database-connection.js";
+import { stagingTesterAccess } from "./staging-tester-access.js";
 import { ChatQuotaExceeded, chatAdmissionLimits, takeChatAdmission } from "./chat-admission.js";
 
 export function createApp(options) {
   const app = express();
   app.disable("x-powered-by");
+  if (options.testerAccess) app.use(options.testerAccess);
   const origins = options.allowedOrigins && new Set(options.allowedOrigins);
   app.use("/chat", (req, res, next) => {
     res.set("Cache-Control", "no-store");
@@ -40,8 +42,9 @@ export function createApp(options) {
     identityProvider: options.ownerIdentityProvider, loginCodes: options.ownerLoginCodes,
   }));
   const publicDir = fileURLToPath(new URL("./public/", import.meta.url));
-  app.use(express.static(publicDir));
-  app.use("/public", express.static(publicDir));
+  const staticOptions = options.testerAccess ? { cacheControl: false } : undefined;
+  app.use(express.static(publicDir, staticOptions));
+  app.use("/public", express.static(publicDir, staticOptions));
   let pendingChatAdmissions = 0;
   app.post("/chat", async (_req, res, next) => {
     if (!options.admitChat) return next();
@@ -77,6 +80,7 @@ export function createApp(options) {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const testerAccess = stagingTesterAccess(process.env);
   const database = databaseConnectionOptions(process.env);
   const limits = chatAdmissionLimits(process.env);
   const client = new OpenAI({ apiKey: process.env.OPENAI_API_KEY, timeout: 8000, maxRetries: 0 });
@@ -225,7 +229,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       ? process.env.OWNER_OIDC_ENABLED !== "true"
       : process.env.OWNER_LOGIN_CODES_ENABLED === "true");
   createApp({ pool, interpret, notify, admitChat, allowedOrigins, ownerDashboard, ownerBookingChanges,
-    providerSchedules, frontDesk, humanFollowUp, onboarding, communications, simulation, attendance, ownerIdentityProvider, ownerLoginCodes }).listen(process.env.PORT || 3000);
+    providerSchedules, frontDesk, humanFollowUp, onboarding, communications, simulation, attendance, ownerIdentityProvider, ownerLoginCodes, testerAccess }).listen(process.env.PORT || 3000);
   if (simulation) {
     let running = false;
     setInterval(async () => {

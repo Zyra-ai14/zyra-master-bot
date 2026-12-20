@@ -81,3 +81,55 @@ test("direct chat requests are limited before parsing, with a bounded admission 
   assert.equal(crossSite.status, 403);
   assert.equal(crossSite.headers.get("cache-control"), "no-store");
 });
+
+test("staging tester access protects the entire origin before routing and parsing", async (t) => {
+  const { createHash } = await import("node:crypto");
+  const { stagingTesterAccess } = await import("../staging-tester-access.js");
+  const env = { RAILWAY_ENVIRONMENT_NAME: "staging" };
+  assert.throws(() => stagingTesterAccess(env), /STAGING_TESTER_DIGESTS/);
+  assert.throws(() => stagingTesterAccess({ ...env, STAGING_TESTER_DIGESTS: "bad" }), /STAGING_TESTER_DIGESTS/);
+  assert.equal(stagingTesterAccess({ RAILWAY_ENVIRONMENT_NAME: "production" }), undefined);
+
+  const credential = "fixture-tester:fixture-pass";
+  const digest = createHash("sha256").update(credential).digest("hex");
+  const testerAccess = stagingTesterAccess({ ...env, STAGING_TESTER_DIGESTS: digest });
+  let admissions = 0;
+  const server = createApp({
+    ownerDashboard: true, testerAccess, admitChat: () => { admissions++; return true; },
+  }).listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const headers = { Authorization: "Basic " + Buffer.from(credential).toString("base64") };
+
+  for (const path of ["/owner/index.html", "/public/owner/index.html", "/owner/api/businesses", "/widget.js", "/unknown"]) {
+    const result = await fetch(base + path, { headers: {
+      "X-Forwarded-For": "127.0.0.1", "X-Forwarded-Host": "approved.example",
+    } });
+    await result.body?.cancel();
+    assert.equal(result.status, 401, path);
+    assert.match(result.headers.get("www-authenticate"), /^Basic /);
+    assert.match(result.headers.get("cache-control"), /no-store/);
+  }
+  for (const method of ["POST", "OPTIONS"]) {
+    const denied = await fetch(base + "/chat", { method, headers: { Authorization: "Basic d3Jvbmc=" } });
+    await denied.body?.cancel();
+    assert.equal(denied.status, 401);
+  }
+  assert.equal(admissions, 0);
+
+  const page = await fetch(base + "/owner/index.html", { headers });
+  await page.body?.cancel();
+  assert.equal(page.status, 200);
+  assert.match(page.headers.get("cache-control"), /no-store/);
+  const owner = await fetch(base + "/owner/api/businesses", { headers });
+  await owner.body?.cancel();
+  assert.equal(owner.status, 401);
+  assert.equal(owner.headers.get("www-authenticate"), null);
+  const chat = await fetch(base + "/chat", { method: "POST", headers: {
+    ...headers, "Content-Type": "application/json",
+  }, body: "{}" });
+  await chat.body?.cancel();
+  assert.equal(chat.status, 400);
+  assert.equal(admissions, 1);
+});

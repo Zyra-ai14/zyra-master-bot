@@ -1732,9 +1732,32 @@ integration("communication outbox serializes simulated delivery, retries and sup
 integration("attendance permissions, transitions and completion-triggered messaging remain tenant scoped and atomic", async () => {
   const { defaultCommunicationSettings, runCommunicationBatch } = await import("../communication-engine.js");
   for (const migration of ["owner-calendar", "owner-booking-changes", "provider-availability",
-    "communication-preferences", "communication-engine", "appointment-attendance"]) {
+    "communication-preferences", "communication-engine"]) {
     await pool.query(await readFile(new URL(`../db/${migration}.sql`, import.meta.url), "utf8"));
   }
+
+  await pool.query(`
+    INSERT INTO clients (id,business_id,name) VALUES (-1,1,'Legacy communication fixture');
+    INSERT INTO bookings (id,business_id,client_id) VALUES (-1,1,-1);
+    INSERT INTO communication_jobs
+      (business_id,client_id,booking_id,revision,kind,channel,due_at,expires_at,state)
+    SELECT 1,-1,-1,0,kind,channel,now(),now()+interval '1 hour',state
+    FROM (VALUES ('follow_up','sms','queued'), ('rebooking','sms','queued'),
+      ('reminder','sms','queued'), ('follow_up','email','simulated')) AS fixture(kind,channel,state)
+  `);
+  await pool.query(await readFile(new URL("../db/appointment-attendance.sql", import.meta.url), "utf8"));
+  const { rows: migratedJobs } = await pool.query(`
+    SELECT kind,channel,state,result_code,finished_at IS NOT NULL AS finished
+    FROM communication_jobs WHERE booking_id=-1 ORDER BY kind,channel
+  `);
+  assert.deepEqual(migratedJobs, [
+    { kind: "follow_up", channel: "email", state: "simulated", result_code: null, finished: false },
+    { kind: "follow_up", channel: "sms", state: "obsolete", result_code: "completion_required", finished: true },
+    { kind: "rebooking", channel: "sms", state: "obsolete", result_code: "completion_required", finished: true },
+    { kind: "reminder", channel: "sms", state: "queued", result_code: null, finished: false },
+  ]);
+  await pool.query("DELETE FROM bookings WHERE id=-1; DELETE FROM clients WHERE id=-1");
+
   await pool.query(`
     INSERT INTO owner_accounts (label) VALUES ('Owner'),('Assigned provider'),('Other staff'),('Other tenant');
     INSERT INTO owner_memberships VALUES (1,1,'owner'),(2,1,'staff'),(3,1,'staff'),(4,2,'owner');

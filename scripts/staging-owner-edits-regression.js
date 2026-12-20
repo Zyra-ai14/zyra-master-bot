@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
+import { databaseConnectionOptions } from "../database-connection.js";
 import { ownerTokenDigest } from "../owner-access.js";
 
 const tenant = "zyra-staging-booking-audit";
@@ -20,7 +21,7 @@ function upcomingWednesday(now) {
   return date.toISOString().slice(0, 10);
 }
 
-export async function runOwnerEditsRegression({ pool, port, report = console.log, clock = Date.now }) {
+export async function runOwnerEditsRegression({ pool, port, report = console.log, clock = Date.now, testerAuthorization }) {
   const base = `http://127.0.0.1:${port}`;
   const date = upcomingWednesday(clock());
   const initialTime = "09:30";
@@ -38,7 +39,9 @@ export async function runOwnerEditsRegression({ pool, port, report = console.log
 
   const request = async (path, body, identity, origin = "same-origin") => fetch(base + path, {
     method: "POST",
-    headers: { "Content-Type": "application/json", "Sec-Fetch-Site": origin, ...(identity ? { Cookie: identity.cookie } : {}) },
+    headers: { "Content-Type": "application/json", "Sec-Fetch-Site": origin,
+      ...(identity ? { Cookie: identity.cookie } : {}),
+      ...(testerAuthorization ? { Authorization: testerAuthorization } : {}) },
     body: JSON.stringify(body),
     redirect: "error",
     signal: AbortSignal.timeout(15000),
@@ -252,17 +255,19 @@ async function main(env) {
   "DATABASE_URL must select the private staging Postgres-iCy9 database.");
   const port = env.PORT || "3000";
   check(/^\d+$/.test(port) && Number(port) > 0 && Number(port) <= 65535, "Invalid service port.");
-  for (const option of ["ssl", "sslmode", "sslcert", "sslkey", "sslrootcert", "options"]) target.searchParams.delete(option);
+  const options = databaseConnectionOptions(env);
+  check(env.DATABASE_SSL === "verify-full" && options.ssl?.rejectUnauthorized === true &&
+    options.ssl.ca && env.NODE_TLS_REJECT_UNAUTHORIZED !== "0",
+  "The regression runner requires the deployed strict TLS mode and staging CA.");
   const pool = new pg.Pool({
-    connectionString: target.href,
-    ssl: env.STAGING_DATABASE_CA ? { ca: env.STAGING_DATABASE_CA, rejectUnauthorized: true } : { rejectUnauthorized: false },
-    connectionTimeoutMillis: 5000, statement_timeout: 10000, max: 3,
+    ...options, connectionTimeoutMillis: 5000, statement_timeout: 10000, max: 3,
   });
   try {
-    const { rows: [transport] } = await pool.query("SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()");
-    check(transport?.ssl === true, "The private PostgreSQL connection does not use TLS.");
-    if (!env.STAGING_DATABASE_CA) console.log("Private PostgreSQL TLS in use. Certificate verification remains pending.");
-    await runOwnerEditsRegression({ pool, port });
+    const { rows: [transport] } = await pool.query("SELECT ssl, version FROM pg_stat_ssl WHERE pid = pg_backend_pid()");
+    check(transport?.ssl === true && /^TLSv[0-9.]+$/.test(transport.version),
+      "The verified private database connection did not report TLS.");
+    console.log(`PASS private PostgreSQL certificate and hostname verification (${transport.version})`);
+    await runOwnerEditsRegression({ pool, port, testerAuthorization: env.STAGING_TESTER_AUTHORIZATION });
   } finally {
     await pool.end();
   }
