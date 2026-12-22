@@ -30,3 +30,12 @@ export function databaseConnectionOptions(env) {
   }
   return { connectionString, ssl };
 }
+
+// An idle connection can disappear during a database restart. pg replaces it on demand.
+export function observeDatabasePool(pool, name, report = console.error) {
+  pool.on("error", (error) => {
+    const code = typeof error?.code === "string" && /^[A-Z0-9_]{3,32}$/.test(error.code)
+      ? error.code : "connection_error";
+    report(`Idle PostgreSQL connection failed (${name}, ${code})`);
+  });
+}

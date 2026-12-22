@@ -6,7 +6,8 @@ import { test, before, after, beforeEach } from "node:test";
 import pg from "pg";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { createApp } from "../index.js";
-import { ChatQuotaExceeded, takeChatAdmission } from "../chat-admission.js";
+import { observeDatabasePool } from "../database-connection.js";
+import { ChatQuotaExceeded, takeChatAdmission, takeModelAdmission } from "../chat-admission.js";
 import { createOwnerIdentityProvider, expireOwnerIdentityAttempts } from "../owner-oidc.js";
 import { commitBookingChange } from "../booking-mutations.js";
 import { runOwnerEditsRegression } from "../scripts/staging-owner-edits-regression.js";
@@ -1167,6 +1168,73 @@ integration("chat admission shares ceilings across pools and keeps confirmation 
   } finally {
     await new Promise((resolve) => controlled.close(resolve));
     await pool.query("DROP TABLE public.zyra_chat_admission");
+  }
+});
+
+integration("an idle PostgreSQL connection loss is logged safely and the pool reconnects", async () => {
+  const monitored = new pg.Pool({ connectionString: url, ssl: false, max: 1 });
+  let received;
+  const diagnostic = new Promise(resolve => { received = resolve; });
+  observeDatabasePool(monitored, "fixture", received);
+  let timeout;
+  try {
+    const { rows: [{ pid }] } = await monitored.query("SELECT pg_backend_pid() AS pid");
+    const { rows: [{ stopped }] } = await admin.query("SELECT pg_terminate_backend($1) AS stopped", [pid]);
+    assert.equal(stopped, true);
+    const message = await Promise.race([
+      diagnostic,
+      new Promise((_, reject) => { timeout = setTimeout(() => reject(new Error("missing idle pool diagnostic")), 5000); }),
+    ]);
+    assert.equal(message, "Idle PostgreSQL connection failed (fixture, 57P01)");
+    const { rows: [{ pid: replacement }] } = await monitored.query("SELECT pg_backend_pid() AS pid");
+    assert.notEqual(replacement, pid);
+  } finally {
+    clearTimeout(timeout);
+    await monitored.end();
+  }
+});
+
+integration("tenant model reservations preserve shared capacity when a single business exhausts its cap", async () => {
+  for (const migration of ["chat-admission", "chat-tenant-model-admission"]) {
+    await pool.query(await readFile(new URL(`../db/${migration}.sql`, import.meta.url), "utf8"));
+  }
+  const limits = { model: 3, tenantModel: 2 };
+  const observedBusinessIds = [];
+  const controlled = createApp({
+    pool, clock: () => now,
+    interpret: async (input, businessId) => {
+      if (!await takeModelAdmission(secondPool, limits, businessId)) throw new ChatQuotaExceeded();
+      observedBusinessIds.push(businessId);
+      return interpret(input);
+    },
+  }).listen(0, "127.0.0.1");
+  await once(controlled, "listening");
+  try {
+    const decisions = await Promise.all(Array.from({ length: 8 }, (_, i) =>
+      takeModelAdmission(i % 2 ? pool : secondPool, limits, 1)));
+    assert.equal(decisions.filter(Boolean).length, 2);
+    assert.equal(await takeModelAdmission(pool, limits, 1), false);
+    assert.equal(await takeModelAdmission(secondPool, limits, 2), true);
+    assert.equal(await takeModelAdmission(pool, limits, 2), false);
+    const shared = await pool.query("SELECT used FROM public.zyra_chat_admission WHERE bucket='model'");
+    assert.deepEqual(shared.rows, [{ used: 3 }]);
+
+    await pool.query("TRUNCATE public.zyra_chat_admission");
+    await assert.rejects(takeModelAdmission(secondPool, limits, null), { code: "23502" });
+    assert.equal((await pool.query("SELECT 1 FROM public.zyra_chat_admission")).rowCount, 0);
+
+    await pool.query("TRUNCATE public.zyra_chat_tenant_model_admission");
+    const first = session("demo", randomUUID(), controlled);
+    assert.ok((await first.say(request())).confirmationToken);
+    assert.equal((await session("demo", randomUUID(), controlled).say(request())).status, 200);
+    assert.equal((await session("demo", randomUUID(), controlled).say(request())).status, 429);
+    assert.equal((await session("other", randomUUID(), controlled).say(request())).status, 200);
+    assert.equal((await first.say("confirm")).status, 200);
+    assert.equal((await records()).length, 1);
+    assert.deepEqual(observedBusinessIds, [1, 1, 2]);
+  } finally {
+    await new Promise(resolve => controlled.close(resolve));
+    await pool.query("DROP TABLE public.zyra_chat_tenant_model_admission, public.zyra_chat_admission");
   }
 });
 

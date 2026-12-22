@@ -289,7 +289,7 @@ async function processTurn(db, business, slug, state, message, token, interpret,
       services: catalog.services.map(({ name }) => name),
       providers: catalog.providers.map(({ name }) => name),
       timezone: business.timezone, locale: business.locale,
-    });
+    }, business.id);
   } catch (error) {
     if (error instanceof ChatQuotaExceeded) {
       return { ...reply("The chat is temporarily unavailable. Please try again later."), httpStatus: 429 };
